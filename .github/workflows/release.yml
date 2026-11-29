@@ -1,0 +1,191 @@
+name: Release
+
+# One click releases roomkey: Actions → Release → Run workflow, on main. Leave
+# the version empty to release PANEL_VERSION, or the next version after the
+# latest release when PANEL_VERSION is already out.
+#
+#   preflight  works out the version (.github/scripts/release-meta.sh) and
+#              refuses one already released
+#   ci         the checks of ci.yml, on the commit being released
+#   tag        commits the version bump to main when the version changed, and
+#              pushes the tag vX.Y.Z (and agent-vA.B.C for a new roomkey-agent)
+#   agent      agent-release.yml: roomkey-agent's binaries, for a new agent tag
+#   panel      panel-release.yml: the release panels update themselves from
+#
+# A dry run runs CI and prepares the release, and pushes and publishes nothing.
+# Pushing a tag by hand still works: it runs the same two release workflows.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.13.1. Empty: PANEL_VERSION, or the next after the latest release"
+        required: false
+        type: string
+      bump:
+        description: "With no version, and PANEL_VERSION already released: the part to raise"
+        required: false
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      dry_run:
+        description: "Dry run: run CI and prepare the release, push nothing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash   # -eo pipefail: `release-meta.sh | tee` fails when the script does
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      code_version: ${{ steps.meta.outputs.code_version }}
+      bump: ${{ steps.meta.outputs.bump }}
+      latest: ${{ steps.meta.outputs.latest }}
+      agent_version: ${{ steps.meta.outputs.agent_version }}
+      agent_tag: ${{ steps.meta.outputs.agent_tag }}
+    steps:
+      - name: Release from the default branch
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          BRANCH: ${{ github.ref_name }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$REF_TYPE" != branch || "$BRANCH" != "$DEFAULT" ]]; then
+            echo "Run Release on $DEFAULT (Use workflow from), not on $BRANCH." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - id: meta
+        name: Resolve release version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          bash .github/scripts/release-meta.sh | tee -a "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  tag:
+    name: Tag ${{ needs.preflight.outputs.tag }}${{ inputs.dry_run && ' (dry run)' || '' }}
+    needs: [preflight, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # the version bump and the tags
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      TAG: ${{ needs.preflight.outputs.tag }}
+      AGENT_TAG: ${{ needs.preflight.outputs.agent_tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      BRANCH: ${{ github.ref_name }}
+    outputs:
+      commit: ${{ steps.push.outputs.commit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump PANEL_VERSION to ${{ needs.preflight.outputs.version }}
+        if: needs.preflight.outputs.bump == 'true'
+        run: |
+          sed -i "s/^const PANEL_VERSION = '[^']*'/const PANEL_VERSION = '$VERSION'/" panel/worker/src/index.ts
+          grep -q "^const PANEL_VERSION = '$VERSION'$" panel/worker/src/index.ts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): prepare $TAG" -- panel/worker/src/index.ts
+          git show --stat HEAD
+
+      - id: push
+        name: Push ${{ github.ref_name }} and the tags
+        run: |
+          commit=$(git rev-parse HEAD)
+          refs=("$commit:refs/heads/$BRANCH" "$commit:refs/tags/$TAG")
+          [[ -z "$AGENT_TAG" ]] || refs+=("$commit:refs/tags/$AGENT_TAG")
+          if [[ "$DRY_RUN" == true ]]; then
+            git push --dry-run --atomic origin "${refs[@]}"
+          else
+            git push --atomic origin "${refs[@]}"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  agent:
+    name: roomkey-agent
+    needs: [preflight, tag]
+    if: ${{ !inputs.dry_run && needs.preflight.outputs.agent_tag != '' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/agent-release.yml
+    with:
+      tag: ${{ needs.preflight.outputs.agent_tag }}
+
+  panel:
+    name: roomkey
+    needs: [preflight, tag, agent]
+    # after roomkey-agent's release, or without one when the agent is already out
+    if: ${{ always() && !inputs.dry_run && needs.tag.result == 'success' && (needs.agent.result == 'success' || needs.agent.result == 'skipped') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/panel-release.yml
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+
+  summary:
+    name: Summary
+    needs: [preflight, tag, agent, panel]
+    if: ${{ always() && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          LATEST: ${{ needs.preflight.outputs.latest }}
+          CODE_VERSION: ${{ needs.preflight.outputs.code_version }}
+          AGENT_VERSION: ${{ needs.preflight.outputs.agent_version }}
+          AGENT_TAG: ${{ needs.preflight.outputs.agent_tag }}
+          COMMIT: ${{ needs.tag.outputs.commit }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          TAGGED: ${{ needs.tag.result }}
+          PUBLISHED: ${{ needs.panel.result }}
+        run: |
+          {
+            if [[ "$DRY_RUN" == true ]]; then echo "## Dry run: roomkey $VERSION (nothing pushed)"
+            elif [[ "$PUBLISHED" == success ]]; then echo "## Released roomkey $VERSION"
+            else echo "## roomkey $VERSION: release failed"; fi
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Version | \`$TAG\` (previous release: ${LATEST:-none}) |"
+            echo "| PANEL_VERSION | $CODE_VERSION$([[ "$CODE_VERSION" == "$VERSION" ]] || echo " → $VERSION, committed to \`$BRANCH\`") |"
+            echo "| roomkey-agent | $AGENT_VERSION$([[ -n "$AGENT_TAG" ]] && echo " (new: \`$AGENT_TAG\`)" || echo " (already released)") |"
+            echo "| Commit | ${COMMIT:-–} (tagging: $TAGGED) |"
+            if [[ "$DRY_RUN" != true && "$PUBLISHED" == success ]]; then
+              echo "| Release | https://github.com/$REPO/releases/tag/$TAG |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

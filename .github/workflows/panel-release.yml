@@ -1,0 +1,61 @@
+name: roomkey release
+
+# A tag vX.Y.Z (PANEL_VERSION in panel/worker/src/index.ts) publishes what a
+# running panel needs to update itself (panel/worker/src/updates.ts): the
+# panel's pages and Worker code, and the install bundle servers get roomkey and
+# roomkey-agent from, built here from this commit. Panels with 自动更新 on install
+# it during their update window; servers follow. The Release workflow calls it
+# with the tag it pushed (a tag pushed by a workflow starts no other workflow).
+on:
+  push:
+    tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        description: "The tag vX.Y.Z to publish (already pushed)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: stack/agent/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel/package-lock.json
+      - run: npm ci
+      - name: the tag names this version
+        run: |
+          want="${TAG#v}"
+          have=$(sed -n "s/^const PANEL_VERSION = '\(.*\)'/\1/p" worker/src/index.ts)
+          [ "$want" = "$have" ] || { echo "tag $TAG, but PANEL_VERSION is $have"; exit 1; }
+      - name: install bundle (roomkey and roomkey-agent, built from this commit)
+        run: bash scripts/bundle.sh
+      - name: build
+        run: |
+          npm run build
+          npx wrangler deploy --dry-run --outdir ../dist-worker
+          node scripts/release-manifest.mjs ../dist-worker ../dist-release "$TAG"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" ../dist-release/* --verify-tag --latest --title "roomkey ${TAG#v}" \
+            --notes "roomkey ${TAG#v}: the panel (pages, Worker code) and the install bundle (roomkey, roomkey-agent $(sed -n "s/^const AGENT_VERSION = '\(.*\)'/\1/p" worker/src/index.ts)). Panels with 自动更新 install it during their update window; the files are for that, not for downloading by hand."

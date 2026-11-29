@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+RK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# offline: the names of nodes do without the flag of the server's country
+export RK_SERVER_COUNTRY="${RK_SERVER_COUNTRY-}"
+
+"$RK_ROOT/tests/config-regression.sh"
+"$RK_ROOT/tests/doctor-smoke.sh"
+"$RK_ROOT/tests/node-cli-smoke.sh"
+"$RK_ROOT/tests/users-import.sh"
+"$RK_ROOT/tests/reality-own-site.sh"
+"$RK_ROOT/tests/guard-hook.sh"
+"$RK_ROOT/tests/users-restore.sh"
+"$RK_ROOT/tests/restore-flow.sh"
+"$RK_ROOT/tests/relays-off.sh"
+"$RK_ROOT/tests/migrate-off.sh"
+"$RK_ROOT/tests/users-grants.sh"
+"$RK_ROOT/tests/xray-unmanaged.sh"
+"$RK_ROOT/tests/open-proxy.sh"
+"$RK_ROOT/tests/nginx-forwards.sh"
+"$RK_ROOT/tests/panel-install.sh"
+"$RK_ROOT/tests/agent-upgrade.sh"
+"$RK_ROOT/tests/ports.sh"
+"$RK_ROOT/tests/traffic-move.sh"
+"$RK_ROOT/tests/standalone-activate.sh"
+"$RK_ROOT/tests/hy2-masquerade.sh"
+"$RK_ROOT/tests/users-apply-retry.sh"
+"$RK_ROOT/tests/users-unlimited-usage.sh"
+"$RK_ROOT/tests/legacy-move.sh"
+"$RK_ROOT/tests/tg-notify.sh"
+"$RK_ROOT/tests/cert-ip.sh"
+"$RK_ROOT/tests/gost-version.sh"
+"$RK_ROOT/tests/client-exports.sh"
+"$RK_ROOT/tests/tg-bot.sh"

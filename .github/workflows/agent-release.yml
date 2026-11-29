@@ -1,0 +1,49 @@
+name: roomkey-agent release
+
+# A tag agent-vX.Y.Z publishes roomkey-agent X.Y.Z for linux amd64 / arm64 / armv7
+# with SHA256SUMS. setup.sh (panel/scripts/bundle.sh) uses it on a machine
+# without Go; servers get roomkey-agent from the panel either way. The Release
+# workflow calls it with the tag it pushed.
+on:
+  push:
+    tags: ['agent-v*']
+  workflow_call:
+    inputs:
+      tag:
+        description: "The tag agent-vX.Y.Z to publish (already pushed)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: stack/agent/go.mod
+      - name: the tag names this version
+        run: |
+          want="${TAG#agent-v}"
+          have=$(sed -n 's/^const agentVersion = "\(.*\)"/\1/p' stack/agent/main.go)
+          [ "$want" = "$have" ] || { echo "tag $TAG, but agentVersion is $have"; exit 1; }
+      - name: build
+        working-directory: stack/agent
+        run: |
+          mkdir -p ../../dist
+          for t in amd64:amd64 arm64:arm64 arm:armv7; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=${t%%:*} GOARM=7 go build -trimpath -ldflags "-s -w" -o ../../dist/roomkey-agent-linux-${t##*:} .
+          done
+          cd ../../dist && sha256sum roomkey-agent-linux-* > SHA256SUMS && cat SHA256SUMS
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/* --verify-tag --latest=false --title "roomkey-agent ${TAG#agent-v}" --notes "roomkey-agent for roomkey servers (linux amd64, arm64, armv7), with SHA256SUMS."

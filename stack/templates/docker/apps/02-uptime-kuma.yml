@@ -1,0 +1,14 @@
+# RK-NAME: uptime-kuma
+# RK-LABEL: Uptime Kuma — 服务在线监控
+# RK-PORT: 3001
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:latest
+    container_name: uptime-kuma
+    restart: unless-stopped
+    ports:
+      - "__BIND__:__PORT__:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+volumes:
+  uptime_kuma_data:
