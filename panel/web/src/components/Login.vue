@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { api, ApiError } from '../api'
 import { lang, setLang, t } from '../i18n'
+import { isRunning, runAction } from '../tasks'
 import Footer from './Footer.vue'
 
 const props = defineProps<{ configured: boolean; passwordIgnored?: boolean; usernameRequired?: boolean }>()
@@ -10,28 +11,27 @@ const emit = defineEmits<{ (e: 'done'): void }>()
 const username = ref('')
 const password = ref('')
 const error = ref('')
-const busy = ref(false)
+const busy = computed(() => isRunning('login'))
 const field = ref<HTMLInputElement | null>(null)
 const ready = () => !!password.value && (!props.usernameRequired || !!username.value.trim())
 
 async function submit() {
-  busy.value = true
-  error.value = ''
-  try {
-    await api('/api/login', { method: 'POST', body: JSON.stringify({ username: username.value, password: password.value }) })
-    password.value = ''
-    emit('done')
-  } catch (e) {
-    const status = e instanceof ApiError ? e.status : 0
-    error.value = status === 401 ? (props.usernameRequired ? t('用户名或密码不对') : t('密码不对'))
-      : status === 429 ? t('失败次数太多，请 15 分钟后再试') : (e as Error).message
-    // a wrong password does not stay in the field (nor in the page's memory)
-    password.value = ''
-    await nextTick()
-    field.value?.focus()
-  } finally {
-    busy.value = false
-  }
+  await runAction('login', t('登录'), async () => {
+    error.value = ''
+    try {
+      await api('/api/login', { method: 'POST', body: JSON.stringify({ username: username.value, password: password.value }) })
+      password.value = ''
+      emit('done')
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0
+      error.value = status === 401 ? (props.usernameRequired ? t('用户名或密码不对') : t('密码不对'))
+        : status === 429 ? t('失败次数太多，请 15 分钟后再试') : (e as Error).message
+      // a wrong password does not stay in the field (nor in the page's memory)
+      password.value = ''
+      await nextTick()
+      field.value?.focus()
+    }
+  })
 }
 </script>
 

@@ -4,6 +4,7 @@ import { PROTOCOLS, ENGINE_LABELS, findVariant, type Engine } from '@shared/prot
 import { api, errorText, formatBytes, nodeStatus, type PanelNode, type Server } from '../api'
 import { t } from '../i18n'
 import { protoText } from '../locales/protocols'
+import { anyUnderWay, inProgress, isRunning, runAction, tasksEnded, underWay } from '../tasks'
 import { confirmAction, toast, usePoll } from '../ui'
 import NodeDialog from '../components/NodeDialog.vue'
 import SecretText from '../components/SecretText.vue'
@@ -29,6 +30,7 @@ async function load() {
 onMounted(load)
 // every few seconds while a change is on its way to a server, else every half minute
 usePoll(load, 30000, () => nodes.value.some((n) => n.status === 'queued' || n.status === 'deleting'))
+watch(tasksEnded, load)
 
 const proto = (id: string) => PROTOCOLS.find((p) => p.id === id)
 const serverName = (id: number) => servers.value.find((s) => s.id === id)?.name ?? '?'
@@ -75,37 +77,39 @@ async function remove(n: PanelNode) {
         body: t('它一直停在删除中，服务器没有回应。\n服务器上的节点不会被删掉；那台机器如果还在，请在它上面执行 roomkey node delete 清理。') }
     : { title: t('删除节点 {name}？', { name: n.name }), danger: true, ok: t('删除'), body: t('服务器上的节点也会一起删除，订阅里随之消失。') })
   if (!ok) return
-  try {
-    await api(`/api/nodes/${n.id}${stuck ? '?force=1' : ''}`, { method: 'DELETE' })
-    toast(stuck ? t('{name} 已从面板移除', { name: n.name }) : t('正在删除 {name}', { name: n.name }))
-    await load()
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`node:${n.id}`, t('删除节点 {node}', { node: n.name }), async () => {
+    try {
+      await api(`/api/nodes/${n.id}${stuck ? '?force=1' : ''}`, { method: 'DELETE' })
+      toast(stuck ? t('{name} 已从面板移除', { name: n.name }) : t('正在删除 {name}', { name: n.name }))
+      await load()
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
+// its removal is working: 强制移除 is for one that is stuck
+const removing = (n: PanelNode) => isRunning(`node:${n.id}`) || inProgress(['node.delete', 'standalone.remove'], n.server_id, n.id)
 // servers report every ten minutes; this asks them now
-const refreshing = ref(false)
-async function refresh() {
-  refreshing.value = true
+// (the list loads again as each one answers)
+const refreshing = computed(() => isRunning('traffic:refresh') || anyUnderWay('traffic.report'))
+const refresh = () => runAction('traffic:refresh', t('刷新流量'), async () => {
   try {
     const r = await api<{ servers: number }>('/api/traffic/refresh', { method: 'POST' })
-    toast(t('已向 {n} 台服务器要最新计数，几秒后更新', { n: r.servers }), 'info')
-    await new Promise((res) => setTimeout(res, 8000))
-    await load()
+    toast(r.servers ? t('已向 {n} 台服务器要最新计数，几秒后更新', { n: r.servers }) : t('没有在线的服务器'), 'info')
   } catch (e) {
     toast(errorText(e), 'err')
-  } finally {
-    refreshing.value = false
   }
-}
+})
 async function resetTraffic(n: PanelNode) {
   if (!(await confirmAction({ title: t('重置 {name} 的流量？', { name: n.name }), body: t('从 0 重新计算；超额暂停的节点会恢复。'), ok: t('重置') }))) return
-  try {
-    await api(`/api/nodes/${n.id}/traffic/reset`, { method: 'POST' })
-    toast(t('已通知 {name}，几秒后生效', { name: serverName(n.server_id) }))
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`node:${n.id}`, t('重置节点 {node} 的流量', { node: n.name }), async () => {
+    try {
+      await api(`/api/nodes/${n.id}/traffic/reset`, { method: 'POST' })
+      toast(t('已通知 {name}，几秒后生效', { name: serverName(n.server_id) }))
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 function openNew() {
   editing.value = null
@@ -115,7 +119,7 @@ function openEdit(n: PanelNode) {
   editing.value = n
   dialog.value = true
 }
-const busy = (n: PanelNode) => n.status === 'queued' || n.status === 'deleting'
+const busy = (n: PanelNode) => n.status === 'queued' || n.status === 'deleting' || isRunning(`node:${n.id}`)
 const STATUSES = ['applied', 'queued', 'waiting', 'failed', 'deleting'] as const
 const totalUsed = computed(() => nodes.value.reduce((a, n) => a + n.traffic_used, 0))
 const pct = (n: PanelNode) => (n.traffic_limit_gb > 0 ? Math.min(100, (n.traffic_used / (n.traffic_limit_gb * 1024 ** 3)) * 100) : 0)
@@ -183,10 +187,10 @@ const pct = (n: PanelNode) => (n.traffic_limit_gb > 0 ? Math.min(100, (n.traffic
                 <button class="btn small ghost" :disabled="!n.has_link" :data-test="`link-${n.name}`" @click="showLink(n)"><Icon name="link" />{{ t('链接') }}</button>
                 <button class="btn small ghost" :disabled="busy(n)" :data-test="`edit-${n.name}`" @click="openEdit(n)"><Icon name="edit" />{{ t('编辑') }}</button>
                 <RowMenu :test="`more-${n.name}`">
-                  <button type="button" :disabled="n.status !== 'applied'" @click="resetTraffic(n)"><Icon name="refresh" />{{ t('重置流量') }}</button>
+                  <button type="button" :disabled="busy(n) || n.status !== 'applied' || underWay('traffic.reset', n.server_id, n.id)" @click="resetTraffic(n)"><Icon name="refresh" />{{ t('重置流量') }}</button>
                   <hr>
-                  <button type="button" class="danger" :disabled="n.status === 'queued'" :title="n.status === 'queued' ? t('正在下发，等它完成后再删') : undefined" :data-test="`delete-${n.name}`" @click="remove(n)">
-                    <Icon name="trash" />{{ n.status === 'deleting' ? t('强制移除') : t('删除') }}
+                  <button type="button" class="danger" :disabled="n.status === 'queued' || removing(n)" :title="n.status === 'queued' ? t('正在下发，等它完成后再删') : removing(n) ? t('正在删除，等它完成') : undefined" :data-test="`delete-${n.name}`" @click="remove(n)">
+                    <Icon name="trash" />{{ removing(n) ? t('删除中…') : n.status === 'deleting' ? t('强制移除') : t('删除') }}
                   </button>
                 </RowMenu>
               </span>

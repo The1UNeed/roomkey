@@ -40,7 +40,7 @@ describe('English for every text', () => {
 
   it('the texts picked at run time', () => {
     const tables = [
-      ...zhValues(read('audit.ts')),
+      ...zhValues(read('audit.ts')), ...zhValues(block(read('tasks.ts'), 'const TASK_ZH: Record<string, string> =')),
       ...zhValues(block(read('api.ts'), 'NODE_STATUS_ZH')), ...zhValues(block(read('api.ts'), 'USER_STATE_ZH')),
       ...zhValues(block(read('views/Servers.vue'), 'STATUS_ZH')),
       ...zhValues(block(read('components/NodeDialog.vue'), 'const REASONS')),

@@ -12,6 +12,8 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     ...init,
     headers: { 'content-type': 'application/json', ...(init.headers as Record<string, string> | undefined) },
   })
+  // something may be on its way to a server now: the task ring looks (TaskDock.vue)
+  if (r.ok && init.method && init.method !== 'GET') window.dispatchEvent(new Event('roomkey:changed'))
   if (r.status === 204) return undefined as T
   // the session ended (expired, signed out elsewhere, the password changed): back to the sign-in page
   if (r.status === 401 && path !== '/api/login') window.dispatchEvent(new Event('roomkey:signed-out'))

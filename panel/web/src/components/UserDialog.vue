@@ -6,6 +6,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { api, beijingDate, errorText, GB, type PanelNode, type PanelUser, type Server, type UserAccess } from '../api'
 import { userNodes } from '@shared/users'
+import { isRunning, runAction } from '../tasks'
 import { toast } from '../ui'
 import { t } from '../i18n'
 import Modal from './Modal.vue'
@@ -43,7 +44,8 @@ const errors = ref<string[]>([])
 // errors sit at the top of the form: brought into view when they appear
 const body = ref<HTMLElement | null>(null)
 watch(errors, (e) => { if (e.length && body.value) body.value.scrollTop = 0 })
-const busy = ref(false)
+const actionKey = props.user ? `user:${props.user.id}` : 'user:new'
+const busy = computed(() => isRunning(actionKey))
 
 const allLabels = computed(() => [...new Set(props.nodes.flatMap((n) => n.labels))].sort())
 // the same traffic presets as a node's (typing another number stays possible)
@@ -90,18 +92,17 @@ async function save() {
     device_limit: Number(form.devices) || 0, unmetered: form.unmetered, access,
     servers: showServers.value ? Object.entries(form.perServer).filter(([, v]) => Number(v) > 0).map(([id, v]) => ({ server_id: Number(id), quota_gb: Number(v) })) : [],
   }
-  busy.value = true
-  try {
-    const saved = editing.value
-      ? await api<PanelUser>(`/api/users/${u!.id}`, { method: 'PATCH', body: JSON.stringify(body) })
-      : await api<PanelUser>('/api/users', { method: 'POST', body: JSON.stringify(body) })
-    toast(editing.value ? t('已保存 {name}', { name: saved.name }) : t('已新建用户 {name}', { name: saved.name }))
-    emit('saved', saved)
-  } catch (e) {
-    errors.value = [errorText(e)]
-  } finally {
-    busy.value = false
-  }
+  await runAction(actionKey, editing.value ? t('保存 {name}', { name: u!.name }) : t('新建用户'), async () => {
+    try {
+      const saved = editing.value
+        ? await api<PanelUser>(`/api/users/${u!.id}`, { method: 'PATCH', body: JSON.stringify(body) })
+        : await api<PanelUser>('/api/users', { method: 'POST', body: JSON.stringify(body) })
+      toast(editing.value ? t('已保存 {name}', { name: saved.name }) : t('已新建用户 {name}', { name: saved.name }))
+      emit('saved', saved)
+    } catch (e) {
+      errors.value = [errorText(e)]
+    }
+  })
 }
 </script>
 

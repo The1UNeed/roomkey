@@ -6,6 +6,7 @@
 // sync), giving up after 4 minutes.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, errorText, localTime, type Server } from '../api'
+import { isRunning, runAction } from '../tasks'
 import { toast } from '../ui'
 import Modal from './Modal.vue'
 import { joinList, t } from '../i18n'
@@ -25,7 +26,8 @@ type State = { at: string | null; pending: boolean; report: Report | null; error
 const props = defineProps<{ server: Server }>()
 const emit = defineEmits<{ close: [] }>()
 const state = ref<State | null>(null)
-const starting = ref(false)
+const actionKey = `check:${props.server.id}`
+const starting = computed(() => isRunning(actionKey))
 let poll: ReturnType<typeof setInterval> | undefined
 let since = 0
 
@@ -38,18 +40,17 @@ async function read() {
   }
 }
 async function start() {
-  starting.value = true
-  try {
-    await api(`/api/servers/${props.server.id}/check`, { method: 'POST', body: '{}' })
-    since = Date.now()
-    await read()
-    clearInterval(poll)
-    poll = setInterval(() => read().catch(() => undefined), 5000)
-  } catch (e) {
-    toast(errorText(e), 'err')
-  } finally {
-    starting.value = false
-  }
+  await runAction(actionKey, t('检测 {server} 的 IP', { server: props.server.name }), async () => {
+    try {
+      await api(`/api/servers/${props.server.id}/check`, { method: 'POST', body: '{}' })
+      since = Date.now()
+      await read()
+      clearInterval(poll)
+      poll = setInterval(() => read().catch(() => undefined), 5000)
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 onMounted(async () => {
   try {

@@ -15,13 +15,15 @@
 // servers per run, once per version.
 import type { Context, Hono } from 'hono'
 import type { Env } from './index'
+import { endOverdueUpdates } from './tasks'
 
 type C = Context<{ Bindings: Env }>
 type App = Hono<{ Bindings: Env }>
 
 export type UpdateDeps = {
   audit: (env: Env, action: string, target?: string, detail?: string, actor?: string) => Promise<void>
-  enqueue: (env: Env, serverId: number, nodeId: number | null, task: Record<string, unknown>) => Promise<number>
+  /** null: the same task is already under way */
+  enqueueOnce: (env: Env, serverId: number, nodeId: number | null, task: Record<string, unknown>) => Promise<number | null>
   fail: (code: string, message: string, extra?: Record<string, unknown>) => unknown
   versionAtLeast: (v: string | null, want: string) => boolean
   panelVersion: string
@@ -49,6 +51,7 @@ const DEFAULT_REPO = 'The1UNeed/roomkey'
 const CHECK_EVERY_H = 6
 const FILES_PER_STEP = 6        // asset files uploaded per step (each a download and an upload)
 const SERVERS_PER_RUN = 3       // servers asked to upgrade per cron run, so not all restart at once
+const STEP_MAX_MIN = 5         // a step that has not ended by then does not hold up the next
 const SESSION_MAX_MIN = 45      // an asset upload session older than this is started again
 
 type Job = {
@@ -158,17 +161,39 @@ function jwtPayload(jwt: string): Record<string, unknown> {
 
 export async function updateJob(env: Env): Promise<Job | null> { return getJSON<Job>(env, 'update_job') }
 
-/** Start updating the panel to a release (a job already on that version goes on). */
-export async function startSelfUpdate(env: Env, m: Manifest): Promise<Job> {
-  const cur = await updateJob(env)
-  if (cur && cur.version === m.version && (cur.stage === 'assets' || cur.stage === 'script')) return cur
+/**
+ * Start updating the panel to a release (a job already on that version goes
+ * on). Only in place of the job read here: of two requests at once, the
+ * second goes on with the first one's job.
+ */
+export async function startSelfUpdate(env: Env, m: Manifest): Promise<void> {
+  const row = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'update_job'`).first<{ value: string }>()
+  let cur: Job | null = null
+  try { cur = row && JSON.parse(row.value) as Job } catch { /* unreadable: started over */ }
+  if (cur && cur.version === m.version && (cur.stage === 'assets' || cur.stage === 'script')) return
   const job: Job = { version: m.version, tag: m.tag, stage: 'assets', started_at: new Date().toISOString() }
-  await putJSON(env, 'update_job', job)
-  return job
+  await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('update_job', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE settings.value IS ?`).bind(JSON.stringify(job), row?.value ?? null).run()
 }
 
-/** One step of the panel's update; returns the job as it is after it. */
+/**
+ * One step of the panel's update; returns the job as it is after it. One step
+ * at a time, whoever asks (two tabs, the cron): while one runs, the job comes
+ * back as it is. A step that died stops counting after STEP_MAX_MIN.
+ */
 export async function selfUpdateStep(env: Env, deps: UpdateDeps, m: Manifest): Promise<Job | null> {
+  const mine = `${Date.now()}`
+  const turn = await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('update_step', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < ? RETURNING value`)
+    .bind(mine, Date.now() - STEP_MAX_MIN * 60_000).first()
+  if (!turn) return updateJob(env)
+  try {
+    return await runStep(env, deps, m)
+  } finally {
+    await env.DB.prepare(`DELETE FROM settings WHERE key = 'update_step' AND value = ?`).bind(mine).run()
+  }
+}
+async function runStep(env: Env, deps: UpdateDeps, m: Manifest): Promise<Job | null> {
   const job = await updateJob(env)
   if (!job || job.stage === 'done' || job.stage === 'failed' || job.version !== m.version) return job
   try {
@@ -303,8 +328,7 @@ export async function outdatedServers(env: Env, deps: UpdateDeps): Promise<(Serv
     .map((s) => ({ ...s, online: !!s.online, target }))
 }
 async function upgradeServer(env: Env, deps: UpdateDeps, s: { id: number; name: string; agent_version: string | null; target: string }, actor: string) {
-  if (await env.DB.prepare(`SELECT 1 FROM tasks WHERE server_id = ? AND kind = 'agent.update' AND status IN ('queued', 'running')`).bind(s.id).first()) return false
-  await deps.enqueue(env, s.id, null, { kind: 'agent.update' })
+  if (!(await deps.enqueueOnce(env, s.id, null, { kind: 'agent.update' }))) return false
   await env.DB.prepare('UPDATE servers SET update_tried = ? WHERE id = ?').bind(s.target, s.id).run()
   await deps.audit(env, 'server.upgrade-agent', s.name, `${s.agent_version ?? '未知'} → ${deps.agentVersion}（${actor === 'updater' ? '更新时段自动' : '全部更新'}）`, actor)
   return true
@@ -312,6 +336,7 @@ async function upgradeServer(env: Env, deps: UpdateDeps, s: { id: number; name: 
 
 // ── the cron: in the window, the panel first, then the servers ─────────────
 export async function updateCron(env: Env, deps: UpdateDeps, now = new Date()) {
+  await endOverdueUpdates(env, deps.agentVersion)
   const { auto, window } = await updateSettings(env)
   const latest = await latestRelease(env)
   if (!auto || !inWindow(localHour(now, window.tz), window)) return
@@ -386,7 +411,6 @@ export function registerUpdateRoutes(app: App, deps: UpdateDeps) {
     if (!m || deps.versionAtLeast(deps.panelVersion, m.version)) return c.json(fail('up_to_date', '面板已经是最新版本'), 409)
     const job = await updateJob(c.env)
     if (!job || job.version !== m.version || job.stage === 'failed' || job.stage === 'done') {
-      if (job?.stage === 'failed') await c.env.DB.prepare(`DELETE FROM settings WHERE key = 'update_job'`).run()
       await startSelfUpdate(c.env, m)
       await audit(c.env, 'panel.update', `${deps.panelVersion} → ${m.version}`, '开始更新')
     }
@@ -399,8 +423,13 @@ export function registerUpdateRoutes(app: App, deps: UpdateDeps) {
   })
   // 全部更新: every outdated server that is online, now
   app.post('/api/updates/servers', async (c) => {
-    let asked = 0
-    for (const s of await outdatedServers(c.env, deps)) if (s.online && await upgradeServer(c.env, deps, s, 'admin')) asked++
-    return c.json({ asked })
+    await endOverdueUpdates(c.env, deps.agentVersion)
+    let asked = 0, already = 0
+    for (const s of await outdatedServers(c.env, deps)) {
+      if (!s.online) continue
+      if (await upgradeServer(c.env, deps, s, 'admin')) asked++
+      else already++
+    }
+    return c.json({ asked, already })
   })
 }

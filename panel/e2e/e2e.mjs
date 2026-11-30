@@ -381,7 +381,9 @@ const halfAdd = await take('node.add')
 await sync({ results: [{ task_id: halfAdd.id, ok: false, error: 'sing-box did not restart', output: { created: true } }] })
 const halfMeters = await metered()
 ok(halfMeters.some((t) => t.includes('hk-half')), 'a half-run create makes the node the panel\'s (its metering follows)', JSON.stringify(halfMeters))
-ok((await admin('DELETE', `/api/nodes/${half.data.id}`)).status === 202, 'deleting it')
+const removals = await Promise.all([1, 2, 3, 4].map(() => admin('DELETE', `/api/nodes/${half.data.id}`)))
+ok(removals.every((x) => x.status === 202), 'deleting it, four times at once')
+ok((await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'node.delete' && x.node_id === half.data.id).length === 1, '…queues one removal')
 const halfDel = await take('node.delete')
 ok(halfDel && halfDel.tag === 'hk-half', 'removes it from the server', JSON.stringify(halfDel))
 await sync({ results: [{ task_id: halfDel.id, ok: true }] })
@@ -443,7 +445,10 @@ U = await users()
 ok(U.alice.state === 'devices' && /3 个 IP/.test(U.alice.blocked_reason), '3 IPs over a limit of 2 (loopback not counted): paused', U.alice.blocked_reason)
 
 // ── local page: code with a deadline; events acknowledged ──
-const code = await admin('POST', `/api/servers/${srv.data.id}/local-code`)
+const codes = await Promise.all([1, 2, 3].map(() => admin('POST', `/api/servers/${srv.data.id}/local-code`)))
+const code = codes.find((x) => x.status === 200)
+ok(codes.filter((x) => x.status === 200).length === 1 && codes.filter((x) => x.status === 409).length === 2,
+  'three local page codes at once: one goes out, the others are told it is on its way', JSON.stringify(codes.map((x) => x.status)))
 ok(code.status === 200 && /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(code.data.code) && code.data.ssh.includes('root@203.0.113.7'), 'a local page code and the SSH command', code.data.ssh)
 const lc = await take('local.code')
 const now = Math.floor(Date.now() / 1000)
@@ -537,7 +542,12 @@ ok((await admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['www.amd.
 await sync({ agent_version: '0.15.0' })
 inbox.length = 0
 ok((await admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['www.amd.com', '10.0.0.1'] })).status === 400, 'a probe takes domains only')
-const probeQ = await admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['WWW.AMD.com', 'www.cloudflare.com'] })
+const probesQ = await Promise.all([1, 2, 3].map(() => admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['WWW.AMD.com', 'www.cloudflare.com'] })))
+const probeQ = probesQ[0]
+ok(probesQ.every((x) => x.status === 202 && x.data.task_id === probeQ.data.task_id) && probesQ.filter((x) => x.data.already).length === 2
+  && (await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'reality.probe').length === 1,
+  'the same probe three times at once: one is queued, and all three get its task', JSON.stringify(probesQ.map((x) => [x.status, x.data])))
+ok((await admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['www.samsung.com'] })).status === 409, 'a probe of other sites meanwhile is refused')
 ok(probeQ.status === 202 && probeQ.data.task_id, 'a probe is queued for the server')
 const probeT = (await sync({ agent_version: '0.15.0' })).tasks.find((t) => t.kind === 'reality.probe')
 ok(probeT && JSON.stringify(probeT.data.hosts) === '["www.amd.com","www.cloudflare.com"]', 'the server is handed the sites, lower case', JSON.stringify(probeT?.data))
@@ -575,7 +585,8 @@ ok(!(await mockCalls()).some((x) => x.path.includes('/workers/')), 'nothing is u
 const H = new Date().getUTCHours()
 up = (await admin('PUT', '/api/updates/settings', { auto: true, window: { start: (H + 23) % 24, end: (H + 2) % 24, tz: 'UTC' } })).data
 ok(up.auto && up.in_window, 'automatic updates on, in a window around now (UTC)', JSON.stringify({ auto: up.auto, w: up.window, h: up.local_hour }))
-await cron()
+await Promise.all([cron(), cron(), cron()])
+ok((await mockCalls()).filter((x) => x.path.endsWith('/assets-upload-session')).length === 1, 'three runs at once: one step of the panel\'s update')
 let wcalls = (await mockCalls()).filter((x) => x.path.includes('/workers/'))
 const session = wcalls.find((x) => x.path.endsWith('/assets-upload-session'))
 ok(session && session.auth === 'Bearer upd-token' && session.body.manifest['/index.html'].hash === 'aa'.repeat(16) && session.body.manifest['/index.html'].size === 24,
@@ -605,10 +616,76 @@ ok((await mockCalls()).filter((x) => x.method === 'PUT').length === 1, 'a finish
 await sync({ results: [{ task_id: updTask.id, ok: true, output: { from: '0.14.0' } }] })
 await cron()
 ok(!(await take('agent.update')), 'each version is asked for once, not every five minutes while it installs')
-ok((await admin('POST', '/api/updates/servers')).data.asked === 1, '全部更新 asks again now, whatever was asked before')
+
+// ── one update at a time, until the server reports its new version ──
+const taskOf = async (id) => (await admin('GET', `/api/tasks?follow=${id}`)).data.find((x) => x.id === id)
+const backdate = (id, minutes) => d1(`UPDATE tasks SET claimed_at = datetime('now', '-${minutes} minutes') WHERE id = ${id}`)
+const upgradeHk1 = () => admin('POST', `/api/servers/${srv.data.id}/upgrade-agent`)
+let inst = await taskOf(updTask.id)
+ok(inst?.status === 'installing' && inst.server === 'hk1' && inst.online === 1, 'an update roomkey-agent took is installing, not done', JSON.stringify(inst))
+ok((await upgradeHk1()).data.already === true, 'updating that server again meanwhile starts nothing')
+const allMeanwhile = (await admin('POST', '/api/updates/servers')).data
+ok(allMeanwhile.asked === 0 && allMeanwhile.already === 1, 'nor does 全部更新', JSON.stringify(allMeanwhile))
+ok(!(await take('agent.update')), '…and the server is handed no second one')
+await sync({ stack_version: '2026-11-25 half' })
+ok((await taskOf(updTask.id)).status === 'installing', 'a new roomkey with the old roomkey-agent: still installing')
+ok((await admin('DELETE', `/api/servers/${srv.data.id}`)).status === 409, 'a server that is updating is not removed (the upgrade could put roomkey-agent back)')
+backdate(updTask.id, 11)
+inst = await taskOf(updTask.id)
+ok(inst.status === 'failed' && inst.error === 'no_new_version', 'no new version in 10 minutes: the update failed', JSON.stringify(inst))
+const burst = await Promise.all(Array.from({ length: 6 }, upgradeHk1))
+ok(burst.filter((x) => x.status === 202 && !x.data.already).length === 1, 'it can be tried again; of six clicks at once, one queues it', JSON.stringify(burst.map((x) => x.data)))
 const updAgain = await take('agent.update')
-ok(updAgain, '…and the server is handed it')
+ok(updAgain && inbox.every((t) => t.kind !== 'agent.update'), '…and the server is handed it once')
 await sync({ results: [{ task_id: updAgain.id, ok: true, output: { from: '0.14.0' } }] })
+// its first sync is told to slow down: the version it brought still counts
+d1(`UPDATE servers SET sync_count = 500, sync_window = datetime('now') WHERE id = ${srv.data.id}`)
+const slowed = await fetch(PUBLIC + '/api/agent/sync', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${agentToken}` },
+  body: JSON.stringify({ agent_version: '0.16.0', hostname: 'hk1', stack_version: '2026-11-25 half', results: [] }) })
+ok(slowed.status === 429, 'the new roomkey-agent\'s first sync is told to slow down', slowed.status)
+d1(`UPDATE servers SET sync_count = 0, sync_window = NULL WHERE id = ${srv.data.id}`)
+await sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half' })
+ok((await taskOf(updAgain.id)).status === 'done', 'the new roomkey-agent checks in: done')
+const many = [...Array.from({ length: 150 }, (_, i) => 900001 + i), updAgain.id]
+ok((await admin('GET', `/api/tasks?follow=${many.join(',')}`)).data.some((x) => x.id === updAgain.id), 'a page may follow any number of tasks')
+ok(!(await admin('GET', '/api/tasks')).data.some((x) => x.kind === 'agent.update'), 'an update that ended is listed only for a page that follows it')
+ok(!('already' in (await upgradeHk1()).data), 'and the server can be updated again')
+await sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half' })
+const updSame = inbox.findLast((t) => t.kind === 'agent.update')
+await sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half', results: [{ task_id: updSame.id, ok: true, output: { from: '0.16.0' } }] })
+backdate(updSame.id, 4)
+inst = await taskOf(updSame.id)
+ok(inst.status === 'done' && inst.error === 'unchanged', 'nothing to install: it ends by itself, as unchanged', JSON.stringify(inst))
+// the same once-only rule for diagnostics
+await Promise.all([1, 2, 3].map(() => admin('POST', `/api/servers/${srv.data.id}/status`)))
+ok((await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'status').length === 1, 'three diagnoses at once: one is queued')
+ok((await fetch(`${BASE}/api/tasks`)).status === 401, 'the task list needs a sign-in')
+await Promise.all([1, 2, 3].map(() => admin('POST', '/api/traffic/refresh')))
+ok((await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'traffic.report').length === 1, 'three traffic refreshes at once: one per server')
+// a change to a node, sent several times at once
+const onHk = (await admin('GET', '/api/nodes')).data.find((n) => n.status === 'applied' && n.engine === 'xray')
+const edits = await Promise.all([1, 2, 3, 4].map((i) => admin('PATCH', `/api/nodes/${onHk.id}`, { address: `edit${i}.example.com` })))
+ok(edits.filter((x) => x.status === 200).length === 1 && edits.filter((x) => x.status === 409).length === 3,
+  'four changes to a node at once: one goes out, the others are refused', JSON.stringify(edits.map((x) => x.status)))
+ok((await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'node.update' && x.node_id === onHk.id).length === 1, '…and the server gets one')
+const changeT = await take('node.update')
+await sync({ agent_version: '0.16.0', results: [{ task_id: changeT.id, ok: true }] })
+// a user list the server answered but did not take is not shown as done
+const syncUp = (extra = {}) => sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half', ...extra })
+await syncUp()
+const aliceId = (await users()).alice.id
+await admin('POST', `/api/users/${aliceId}/reset-credentials`)
+const onWay = (await admin('GET', '/api/tasks')).data.find((x) => x.kind === 'user.sync' && x.server === 'hk1' && x.status === 'queued')
+ok(onWay, 'a change to a user is shown on its way to the server')
+d1(`UPDATE servers SET last_seen = datetime('now', '-1 hour') WHERE id = ${srv.data.id}`)
+ok(!(await admin('GET', '/api/tasks')).data.some((x) => x.kind === 'user.sync'), 'a server that is offline: its user list is not listed')
+const waiting = (await admin('GET', `/api/tasks?follow=${onWay.id}`)).data.filter((x) => x.id === onWay.id)
+ok(waiting.length === 1 && waiting[0].status === 'queued' && waiting[0].online === 0, '…but one a page saw on its way stays, as waiting', JSON.stringify(waiting))
+await syncUp()
+const listT = inbox.findLast((t) => t.kind === 'user.sync')
+await syncUp({ results: [{ task_id: listT.id, ok: true, output: { status: 'imported', revision: listT.data.revision, applied: false, ok: false, conflicts: [] } }] })
+const refused = await taskOf(listT.id)
+ok(refused.status === 'failed' && /内核没有接受/.test(refused.error), 'a user list a core did not accept shows as failed, with the reason', JSON.stringify(refused))
 await admin('PUT', '/api/updates/settings', { auto: false })
 inbox.length = 0
 
