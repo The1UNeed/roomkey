@@ -5,6 +5,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, ago, beijingDate, errorText, formatBytes, lastDays, localTime, USER_STATE_CLASS, userState, type PanelUser } from '../api'
 import { t } from '../i18n'
+import { isRunning, runAction } from '../tasks'
 import { confirmAction, toast } from '../ui'
 import StackedBars from './StackedBars.vue'
 import SecretText from './SecretText.vue'
@@ -50,41 +51,49 @@ const expiry = computed(() => {
 })
 const most = computed(() => Math.max(1, ...(u.value?.servers ?? []).map((s) => s.used_bytes)))
 
+// one change at a time per person, whichever it is
+const busy = computed(() => isRunning(`user:${props.id}`))
 // the actions go to the person the confirmation named, whatever the sheet shows by then
 async function act(path: string, msg: string, confirm: { title: string; body: string; ok: string }) {
   const id = u.value!.id
   if (!(await confirmAction({ ...confirm, danger: true }))) return
-  try {
-    const r = await api<PanelUser>(`/api/users/${id}/${path}`, { method: 'POST' })
-    if (id === props.id) u.value = r
-    toast(msg)
-    emit('changed')
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`user:${id}`, confirm.title.replace(/[？?]$/, ''), async () => {
+    try {
+      const r = await api<PanelUser>(`/api/users/${id}/${path}`, { method: 'POST' })
+      if (id === props.id) u.value = r
+      toast(msg)
+      emit('changed')
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 async function toggle() {
   const x = u.value!
-  try {
-    await api(`/api/users/${x.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !x.enabled }) })
-    toast(x.enabled ? t('已停用 {name}', { name: x.name }) : t('已启用 {name}', { name: x.name }))
-    await load()
-    emit('changed')
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`user:${x.id}`, t('保存 {name}', { name: x.name }), async () => {
+    try {
+      await api(`/api/users/${x.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !x.enabled }) })
+      toast(x.enabled ? t('已停用 {name}', { name: x.name }) : t('已启用 {name}', { name: x.name }))
+      await load()
+      emit('changed')
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 async function remove() {
   const x = u.value!
   if (!(await confirmAction({ title: t('删除用户 {name}？', { name: x.name }), body: t('所有服务器上都会删掉这个用户，订阅链接失效。'), ok: t('删除'), danger: true, typed: x.name }))) return
-  try {
-    await api(`/api/users/${x.id}`, { method: 'DELETE' })
-    toast(t('已删除 {name}', { name: x.name }))
-    emit('changed')
-    emit('close')
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`user:${x.id}`, t('删除用户'), async () => {
+    try {
+      await api(`/api/users/${x.id}`, { method: 'DELETE' })
+      toast(t('已删除 {name}', { name: x.name }))
+      emit('changed')
+      emit('close')
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 defineExpose({ reload: load })
 </script>
@@ -154,15 +163,15 @@ defineExpose({ reload: load })
     </div>
 
     <div v-if="u" class="sheet-foot">
-      <button class="btn primary" type="button" data-test="user-edit" @click="emit('edit', u)"><Icon name="edit" />{{ t('编辑') }}</button>
-      <button class="btn" type="button" data-test="user-toggle" @click="toggle"><Icon :name="u.enabled ? 'pause' : 'play'" />{{ u.enabled ? t('停用') : t('启用') }}</button>
+      <button class="btn primary" type="button" :disabled="busy" data-test="user-edit" @click="emit('edit', u)"><Icon name="edit" />{{ t('编辑') }}</button>
+      <button class="btn" type="button" :disabled="busy" data-test="user-toggle" @click="toggle"><Icon :name="u.enabled ? 'pause' : 'play'" />{{ u.enabled ? t('停用') : t('启用') }}</button>
       <span class="spacer" />
       <RowMenu test="user-more">
-        <button type="button" @click="act('reset-usage', t('本周期流量已清零'), { title: t('清零 {name} 本周期的流量？', { name: u.name }), body: t('所有服务器上这个周期已用的流量都从零开始算，流量用完而暂停的会恢复。'), ok: t('清零') })"><Icon name="refresh" />{{ t('清零本周期流量') }}</button>
-        <button type="button" @click="act('reset-link', t('订阅链接已更换'), { title: t('更换 {name} 的订阅链接？', { name: u.name }), body: t('旧链接立即失效，要把新链接重新发给对方。链接泄露了就换。'), ok: t('更换链接') })"><Icon name="link" />{{ t('更换订阅链接') }}</button>
-        <button type="button" @click="act('reset-credentials', t('密钥已更换'), { title: t('更换 {name} 的密钥？', { name: u.name }), body: t('新的 UUID 和密码几秒内下发到服务器，对方的客户端要更新订阅才能继续用。'), ok: t('更换密钥') })"><Icon name="key" />{{ t('更换密钥') }}</button>
+        <button type="button" :disabled="busy" @click="act('reset-usage', t('本周期流量已清零'), { title: t('清零 {name} 本周期的流量？', { name: u.name }), body: t('所有服务器上这个周期已用的流量都从零开始算，流量用完而暂停的会恢复。'), ok: t('清零') })"><Icon name="refresh" />{{ t('清零本周期流量') }}</button>
+        <button type="button" :disabled="busy" @click="act('reset-link', t('订阅链接已更换'), { title: t('更换 {name} 的订阅链接？', { name: u.name }), body: t('旧链接立即失效，要把新链接重新发给对方。链接泄露了就换。'), ok: t('更换链接') })"><Icon name="link" />{{ t('更换订阅链接') }}</button>
+        <button type="button" :disabled="busy" @click="act('reset-credentials', t('密钥已更换'), { title: t('更换 {name} 的密钥？', { name: u.name }), body: t('新的 UUID 和密码几秒内下发到服务器，对方的客户端要更新订阅才能继续用。'), ok: t('更换密钥') })"><Icon name="key" />{{ t('更换密钥') }}</button>
         <hr>
-        <button type="button" class="danger" data-test="user-delete" @click="remove"><Icon name="trash" />{{ t('删除用户') }}</button>
+        <button type="button" class="danger" :disabled="busy" data-test="user-delete" @click="remove"><Icon name="trash" />{{ t('删除用户') }}</button>
       </RowMenu>
     </div>
   </aside>

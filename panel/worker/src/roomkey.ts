@@ -40,7 +40,8 @@ type App = Hono<{ Bindings: Env }>
 export type Deps = {
   audit: (env: Env, action: string, target?: string, detail?: string, actor?: string) => Promise<void>
   taskStmt: (env: Env, serverId: number, nodeId: number | null, task: Record<string, unknown>) => Promise<D1PreparedStatement>
-  enqueue: (env: Env, serverId: number, nodeId: number | null, task: Record<string, unknown>) => Promise<number>
+  /** null: the same task is already under way */
+  enqueueOnce: (env: Env, serverId: number, nodeId: number | null, task: Record<string, unknown>) => Promise<number | null>
   panelUrl: (c: C) => Promise<string>
   randomToken: (bytes?: number) => string
   sha256Hex: (s: string) => Promise<string>
@@ -1191,7 +1192,8 @@ export function registerRoutes(app: App, deps: Deps) {
     const code = localCode(crypto.getRandomValues(new Uint8Array(8)))
     // the deadline is fixed now: a code that reaches an offline server later does not come back to life
     const expiresAt = Math.floor(Date.now() / 1000) + LOCAL_CODE_TTL
-    await deps.enqueue(c.env, s.id, null, { kind: 'local.code', code_hash: await deps.sha256Hex(code), expires_at: expiresAt })
+    const sent = await deps.enqueueOnce(c.env, s.id, null, { kind: 'local.code', code_hash: await deps.sha256Hex(code), expires_at: expiresAt })
+    if (sent === null) return c.json(fail('busy', `上一个代码还在发往 ${s.name}：几秒后再试`), 409)
     await audit(c.env, 'server.local_code', s.name)
     // only a literal address or DNS name goes into a command meant for a shell
     const host = [s.dns_name, s.last_ip, s.hostname].find((h): h is string => !!h && HOST_RE.test(h)) ?? null

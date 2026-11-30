@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ago, api, errorText, formatBytes, localTime, type Server } from '../api'
 import { t } from '../i18n'
+import { inProgress, isRunning, refreshTasks, runAction, tasksEnded, underWay } from '../tasks'
 import { confirmAction, toast, usePoll } from '../ui'
 import InstallCommand from '../components/InstallCommand.vue'
 import IpCheckDialog from '../components/IpCheckDialog.vue'
@@ -18,6 +19,7 @@ async function load() {
 }
 onMounted(load)
 usePoll(load, 30000, () => servers.value.some((s) => s.status === 'leaving' || s.status === 'pending'), 4000)
+watch(tasksEnded, load)
 
 const STATUS_ZH = { online: '在线', pending: '待接入', offline: '离线', leaving: '卸载中' } as const
 const statusText = (s: keyof typeof STATUS_ZH) => t(STATUS_ZH[s])
@@ -25,10 +27,12 @@ const outdated = (s: Server) => !!s.agent_version && !!s.agent_latest && s.agent
 const flag = (cc: string | null) => (cc && /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : '')
 
 // ── adding one, and its install command ──────────────────────────────────────
-const add = reactive({ open: false, name: '', note: '', busy: false, error: '' })
+const add = reactive({ open: false, name: '', note: '', error: '' })
+/** One change at a time per server (its task, if it has one, is underWay). */
+const keyOf = (s: { id: number }) => `server:${s.id}`
 const command = ref<{ server: string; id: number; text: string } | null>(null)
-async function submitAdd() {
-  Object.assign(add, { busy: true, error: '' })
+const submitAdd = () => runAction('server:new', t('添加服务器'), async () => {
+  add.error = ''
   try {
     const name = add.name.trim().toLowerCase()
     const r = await api<{ id: number; install_command: string }>('/api/servers', { method: 'POST', body: JSON.stringify({ name, note: add.note.trim() }) })
@@ -38,42 +42,42 @@ async function submitAdd() {
     await load()
   } catch (e) {
     add.error = errorText(e)
-  } finally {
-    add.busy = false
   }
-}
+})
 // the server's install command: the same one while it is valid; 重新生成 makes
 // a new one and the old one stops working
 async function newCommand(s: { id: number; name: string }, fresh = false) {
   if (fresh && !(await confirmAction({ title: t('重新生成安装命令？'), ok: t('重新生成'), danger: true,
     body: t('之前给出的命令（包括新建节点时显示的）立即失效。命令被别人看到了才需要这样做。') }))) return
-  try {
-    const r = await api<{ install_command: string }>(`/api/servers/${s.id}/install-command`, { method: 'POST', body: JSON.stringify({ fresh }) })
-    command.value = { server: s.name, id: s.id, text: r.install_command }
-    if (fresh) toast(t('已重新生成，旧命令已失效'))
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(keyOf(s), t('{name} 的安装命令', { name: s.name }), async () => {
+    try {
+      const r = await api<{ install_command: string }>(`/api/servers/${s.id}/install-command`, { method: 'POST', body: JSON.stringify({ fresh }) })
+      command.value = { server: s.name, id: s.id, text: r.install_command }
+      if (fresh) toast(t('已重新生成，旧命令已失效'))
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 
 // ── editing: the note ────────────────────────────────────────────────────────
-const edit = reactive({ server: null as Server | null, note: '', error: '', busy: false })
+const edit = reactive({ server: null as Server | null, note: '', error: '' })
 function openEdit(s: Server) {
-  Object.assign(edit, { server: s, note: s.note, error: '', busy: false })
+  Object.assign(edit, { server: s, note: s.note, error: '' })
 }
 async function saveEdit() {
   const s = edit.server!
-  Object.assign(edit, { busy: true, error: '' })
-  try {
-    await api(`/api/servers/${s.id}`, { method: 'PATCH', body: JSON.stringify({ note: edit.note }) })
-    edit.server = null
-    toast(t('已保存 {name}', { name: s.name }))
-    await load()
-  } catch (e) {
-    edit.error = errorText(e)
-  } finally {
-    edit.busy = false
-  }
+  await runAction(keyOf(s), t('保存 {name}', { name: s.name }), async () => {
+    edit.error = ''
+    try {
+      await api(`/api/servers/${s.id}`, { method: 'PATCH', body: JSON.stringify({ note: edit.note }) })
+      edit.server = null
+      toast(t('已保存 {name}', { name: s.name }))
+      await load()
+    } catch (e) {
+      edit.error = errorText(e)
+    }
+  })
 }
 
 // ── removing ─────────────────────────────────────────────────────────────────
@@ -98,14 +102,18 @@ async function remove(s: Server) {
           body: s.status === 'leaving' ? t('{name} 现在没有回应，无法在服务器上卸载。\n服务器上的节点和组件会保留；之后可以在服务器上执行 roomkey agent remove --yes 卸载组件。', { name: s.name })
             : t('{name} 现在离线，无法在服务器上卸载。\n服务器上的节点和组件会保留；之后可以在服务器上执行 roomkey agent remove --yes 卸载组件。', { name: s.name }) })
   if (!ok) return
-  try {
-    await api(`/api/servers/${s.id}${onServer || s.status === 'pending' ? '' : '?force=1'}`, { method: 'DELETE' })
-    toast(onServer ? t('正在卸载 {name} 上由面板建的内容，完成后它会从列表里消失', { name: s.name }) : t('{name} 已移除', { name: s.name }))
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
-  await load()
+  await runAction(keyOf(s), t('移除 {server}', { server: s.name }), async () => {
+    try {
+      await api(`/api/servers/${s.id}${onServer || s.status === 'pending' ? '' : '?force=1'}`, { method: 'DELETE' })
+      toast(onServer ? t('正在卸载 {name} 上由面板建的内容，完成后它会从列表里消失', { name: s.name }) : t('{name} 已移除', { name: s.name }))
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+    await load()
+  })
 }
+// not while its update or its removal is working: one that is stuck can be removed
+const cannotRemove = (s: Server) => isRunning(keyOf(s)) || (s.status === 'online' && updating(s)) || inProgress(['agent.leave'], s.id)
 
 // the line under a server's name: its host name or note, when it says more than the name
 const subName = (s: Server) => (s.hostname && s.hostname !== s.name ? s.hostname : s.note || '')
@@ -114,18 +122,23 @@ const subName = (s: Server) => (s.hostname && s.hostname !== s.name ? s.hostname
 // The same task: roomkey is updated first, then the roomkey-agent roomkey names is
 // installed (a current one stays). The panel asks for the nodes' links again
 // once the server reports the new roomkey version.
+const updating = (s: Server) => underWay('agent.update', s.id) || isRunning(`update:${s.id}`)
 async function upgrade(s: Server) {
   const agent = outdated(s)
   const ok = await confirmAction(agent
     ? { title: t('更新 {name}？', { name: s.name }), ok: t('更新'), body: t('roomkey-agent 从 {from} 更新到 {to}。运行中的节点会短暂重启（几秒），之后照常可用。', { from: s.agent_version ?? '', to: s.agent_latest ?? '' }) }
     : { title: t('更新 {name} 上的 roomkey？', { name: s.name }), ok: t('更新'), body: t('更新到最新版；运行中的内核会重启一下。更新后面板会重新取一次节点的链接和订阅（服务器下次报告版本时，最多一小时；点「诊断」立即生效）。') })
-  if (!ok) return
-  try {
-    await api(`/api/servers/${s.id}/upgrade-agent`, { method: 'POST' })
-    toast(agent ? t('已通知 {name} 更新，完成后版本列会变成 {v}', { name: s.name, v: s.agent_latest ?? '' }) : t('已通知 {name} 更新 roomkey', { name: s.name }))
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  if (!ok || updating(s)) return
+  await runAction(`update:${s.id}`, t('更新 {server}', { server: s.name }), async () => {
+    try {
+      const r = await api<{ already?: boolean }>(`/api/servers/${s.id}/upgrade-agent`, { method: 'POST' })
+      if (r.already) toast(t('{name} 已经在更新', { name: s.name }), 'info')
+      else toast(agent ? t('已通知 {name} 更新，完成后版本列会变成 {v}', { name: s.name, v: s.agent_latest ?? '' }) : t('已通知 {name} 更新 roomkey', { name: s.name }))
+      await refreshTasks()   // locked by the request until it is locked by its task
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 
 // ── diagnostics ──────────────────────────────────────────────────────────────
@@ -151,14 +164,16 @@ async function readStatus(s: Server) {
 async function diagnose(s: Server) {
   clearInterval(poll)
   diag.value = { server: s, at: null, pending: true, report: null }
-  try {
-    await api(`/api/servers/${s.id}/status`, { method: 'POST' })
-    await readStatus(s)
-    poll = setInterval(() => readStatus(s).catch(() => undefined), 3000)
-  } catch (e) {
-    diag.value = null
-    toast(errorText(e), 'err')
-  }
+  await runAction(`diagnose:${s.id}`, t('诊断 {server}', { server: s.name }), async () => {
+    try {
+      await api(`/api/servers/${s.id}/status`, { method: 'POST' })
+      await readStatus(s)
+      if (diag.value?.server.id === s.id && diag.value.pending) poll = setInterval(() => readStatus(s).catch(() => undefined), 3000)
+    } catch (e) {
+      diag.value = null
+      toast(errorText(e), 'err')
+    }
+  })
 }
 function closeDiag() {
   clearInterval(poll)
@@ -172,35 +187,35 @@ const problems = (r: Report) => checks(r).filter((c) => c.status && !QUIET.inclu
 const skipped = (r: Report) => checks(r).filter((c) => c.status === 'skipped').length
 const leavingLong = (s: Server) => s.status === 'leaving'
 // ── roomkey: the host name and the local page ─────────────────────────────────
-const dns = ref<{ server: Server; name: string; busy: boolean; error: string } | null>(null)
+const dns = ref<{ server: Server; name: string; error: string } | null>(null)
 async function saveDns() {
   const d = dns.value!
-  d.busy = true
-  d.error = ''
-  try {
-    const r = await api<{ dns_name: string | null; dns_ip: string | null; dns_error: string | null }>(`/api/servers/${d.server.id}/dns`,
-      { method: 'PUT', body: JSON.stringify({ dns_name: d.name }) })
-    if (r.dns_error) d.error = r.dns_error
-    else {
-      toast(r.dns_name ? `${r.dns_name} → ${r.dns_ip ?? t('下次同步时更新')}` : t('已关闭域名跟随'))
-      dns.value = null
+  await runAction(keyOf(d.server), t('{name} 的域名', { name: d.server.name }), async () => {
+    d.error = ''
+    try {
+      const r = await api<{ dns_name: string | null; dns_ip: string | null; dns_error: string | null }>(`/api/servers/${d.server.id}/dns`,
+        { method: 'PUT', body: JSON.stringify({ dns_name: d.name }) })
+      if (r.dns_error) d.error = r.dns_error
+      else {
+        toast(r.dns_name ? `${r.dns_name} → ${r.dns_ip ?? t('下次同步时更新')}` : t('已关闭域名跟随'))
+        dns.value = null
+      }
+      await load()
+    } catch (e) {
+      d.error = errorText(e)
     }
-    await load()
-  } catch (e) {
-    d.error = errorText(e)
-  } finally {
-    d.busy = false
-  }
+  })
 }
 const local = ref<{ server: string; code: string; ssh: string | null; url: string; expires: number } | null>(null)
-async function localPage(s: Server) {
+const sendingCode = (s: Server) => isRunning(`code:${s.id}`) || underWay('local.code', s.id)
+const localPage = (s: Server) => runAction(`code:${s.id}`, t('发送 {server} 的本机页面代码', { server: s.name }), async () => {
   try {
     const r = await api<{ code: string; ssh: string | null; url: string; expires_in: number }>(`/api/servers/${s.id}/local-code`, { method: 'POST' })
     local.value = { server: s.name, code: r.code, ssh: r.ssh, url: r.url, expires: r.expires_in }
   } catch (e) {
     toast(errorText(e), 'err')
   }
-}
+})
 
 const counts = computed(() => ({
   online: servers.value.filter((s) => s.status === 'online').length,
@@ -241,7 +256,8 @@ const counts = computed(() => ({
             </td>
             <td :data-label="t('版本')" class="wide-phone">
               <span>agent {{ s.agent_version ?? '—' }}
-                <button v-if="outdated(s) && s.status === 'online'" class="badge accent link-btn" style="border: 0" :title="t('roomkey-agent 可更新到 {v}', { v: s.agent_latest ?? '' })"
+                <span v-if="updating(s)" class="badge info" :data-test="`updating-${s.name}`">{{ t('更新中…') }}</span>
+                <button v-else-if="outdated(s) && s.status === 'online'" class="badge accent link-btn" style="border: 0" :title="t('roomkey-agent 可更新到 {v}', { v: s.agent_latest ?? '' })"
                         :data-test="`upgrade-badge-${s.name}`" @click="upgrade(s)">{{ t('可更新') }}</button></span>
               <span class="sub">roomkey {{ s.stack_version ?? '—' }}</span>
             </td>
@@ -249,17 +265,18 @@ const counts = computed(() => ({
             <td class="num" :data-label="t('本月流量')">{{ formatBytes(s.traffic_used) }}</td>
             <td class="actions">
               <span class="row-actions">
-                <button class="btn small ghost" :disabled="s.status === 'pending'" :data-test="`diagnose-${s.name}`" @click="diagnose(s)"><Icon name="stethoscope" />{{ t('诊断') }}</button>
-                <button class="btn small ghost" :data-test="`command-${s.name}`" @click="newCommand(s)"><Icon name="terminal" />{{ t('安装命令') }}</button>
+                <button class="btn small ghost" :disabled="s.status === 'pending' || s.status === 'leaving' || isRunning(`diagnose:${s.id}`)" :data-test="`diagnose-${s.name}`" @click="diagnose(s)"><Icon name="stethoscope" />{{ t('诊断') }}</button>
+                <button class="btn small ghost" :disabled="isRunning(keyOf(s))" :data-test="`command-${s.name}`" @click="newCommand(s)"><Icon name="terminal" />{{ t('安装命令') }}</button>
                 <RowMenu :test="`more-${s.name}`">
-                  <button v-if="outdated(s)" type="button" :disabled="s.status !== 'online'" :data-test="`upgrade-agent-${s.name}`" @click="upgrade(s)"><Icon name="upload" />{{ t('更新这台服务器') }}</button>
+                  <button v-if="updating(s)" type="button" disabled :data-test="`updating-menu-${s.name}`"><Icon name="upload" />{{ t('更新中…') }}</button>
+                  <button v-else-if="outdated(s)" type="button" :disabled="s.status !== 'online'" :data-test="`upgrade-agent-${s.name}`" @click="upgrade(s)"><Icon name="upload" />{{ t('更新这台服务器') }}</button>
                   <button v-else type="button" :disabled="s.status !== 'online'" :data-test="`update-roomkey-${s.name}`" @click="upgrade(s)"><Icon name="upload" />{{ t('更新 roomkey') }}</button>
                   <button type="button" :disabled="s.status !== 'online'" :data-test="`ipcheck-${s.name}`" @click="ipcheck = s"><Icon name="nodes" />{{ t('IP 质量与解锁') }}</button>
                   <button type="button" :data-test="`edit-server-${s.name}`" @click="openEdit(s)"><Icon name="edit" />{{ t('备注') }}</button>
-                  <button type="button" :data-test="`dns-${s.name}`" @click="dns = { server: s, name: s.dns_name ?? '', busy: false, error: '' }"><Icon name="link" />{{ t('域名跟随 IP') }}</button>
-                  <button type="button" :disabled="s.status !== 'online'" :data-test="`local-${s.name}`" @click="localPage(s)"><Icon name="terminal" />{{ t('本机页面') }}</button>
+                  <button type="button" :data-test="`dns-${s.name}`" @click="dns = { server: s, name: s.dns_name ?? '', error: '' }"><Icon name="link" />{{ t('域名跟随 IP') }}</button>
+                  <button type="button" :disabled="s.status !== 'online' || sendingCode(s)" :title="sendingCode(s) ? t('上一个代码还在发送，几秒后再试') : undefined" :data-test="`local-${s.name}`" @click="localPage(s)"><Icon name="terminal" />{{ t('本机页面') }}</button>
                   <hr>
-                  <button type="button" class="danger" :data-test="`remove-${s.name}`" @click="remove(s)"><Icon name="trash" />{{ leavingLong(s) ? t('只从面板移除') : t('移除') }}</button>
+                  <button type="button" class="danger" :disabled="cannotRemove(s)" :title="s.status === 'online' && updating(s) ? t('正在更新，等它完成后再移除') : undefined" :data-test="`remove-${s.name}`" @click="remove(s)"><Icon name="trash" />{{ leavingLong(s) ? t('只从面板移除') : t('移除') }}</button>
                 </RowMenu>
               </span>
             </td>
@@ -287,7 +304,7 @@ const counts = computed(() => ({
     </div>
     <template #foot>
       <button class="btn ghost" type="button" @click="dns = null">{{ t('取消') }}</button>
-      <button class="btn primary" type="button" :disabled="dns.busy" data-test="dns-save" @click="saveDns">{{ dns.busy ? t('更新中…') : t('保存') }}</button>
+      <button class="btn primary" type="button" :disabled="isRunning(keyOf(dns.server))" data-test="dns-save" @click="saveDns">{{ isRunning(keyOf(dns.server)) ? t('更新中…') : t('保存') }}</button>
     </template>
   </Modal>
 
@@ -321,7 +338,7 @@ const counts = computed(() => ({
     </form>
     <template #foot>
       <button class="btn ghost" type="button" @click="add.open = false">{{ t('取消') }}</button>
-      <button class="btn primary" type="button" :disabled="add.busy || !add.name.trim()" data-test="add-server" @click="submitAdd">{{ t('添加') }}</button>
+      <button class="btn primary" type="button" :disabled="isRunning('server:new') || !add.name.trim()" data-test="add-server" @click="submitAdd">{{ t('添加') }}</button>
     </template>
   </Modal>
 
@@ -333,7 +350,7 @@ const counts = computed(() => ({
       <p class="help">{{ t('24 小时内有效，只能用一次；再点“安装命令”看到的还是这一条。命令里的令牌能让一台机器以这台服务器的身份接入，不要外传。') }}</p>
     </div>
     <template #foot>
-      <button class="btn ghost danger left" type="button" data-test="regenerate-command" @click="newCommand({ id: command.id, name: command.server }, true)">{{ t('重新生成') }}</button>
+      <button class="btn ghost danger left" type="button" :disabled="isRunning(keyOf(command))" data-test="regenerate-command" @click="newCommand({ id: command.id, name: command.server }, true)">{{ t('重新生成') }}</button>
       <button class="btn primary" type="button" @click="command = null">{{ t('完成') }}</button>
     </template>
   </Modal>
@@ -347,7 +364,7 @@ const counts = computed(() => ({
     </form>
     <template #foot>
       <button class="btn ghost" type="button" @click="edit.server = null">{{ t('取消') }}</button>
-      <button class="btn primary" type="button" :disabled="edit.busy" data-test="save-server" @click="saveEdit">{{ t('保存') }}</button>
+      <button class="btn primary" type="button" :disabled="isRunning(keyOf(edit.server))" data-test="save-server" @click="saveEdit">{{ t('保存') }}</button>
     </template>
   </Modal>
 

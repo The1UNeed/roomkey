@@ -33,7 +33,8 @@ export function settleConfirm(v: boolean) {
  * Calls `fn` every `ms` while the page is on screen (not in a hidden tab: a
  * panel left open in the background costs no requests), and at once when it
  * comes back into view. `fast()` true: every `fastMs` instead — while
- * something is on its way to a server.
+ * something is on its way to a server. `again()` starts the wait over, at
+ * the pace that holds now.
  */
 export function usePoll(fn: () => unknown, ms: number, fast: () => boolean = () => false, fastMs = 3000) {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -52,7 +53,7 @@ export function usePoll(fn: () => unknown, ms: number, fast: () => boolean = () 
   const onVisible = () => { if (document.visibilityState === 'visible') tick() }
   onMounted(() => { document.addEventListener('visibilitychange', onVisible); schedule() })
   onUnmounted(() => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible) })
-  return { now: tick }
+  return { now: tick, again: schedule }
 }
 
 // ── copying ──────────────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, ago, errorText, localTime, type PanelNode, type Subscription, type Template, type Templates } from '../api'
+import { isRunning, runAction } from '../tasks'
 import { confirmAction, toast } from '../ui'
 import SecretText from '../components/SecretText.vue'
 import Modal from '../components/Modal.vue'
@@ -65,51 +66,59 @@ function addLabel(picked?: string) {
   labelDraft.value = ''
 }
 async function create() {
-  error.value = ''
-  try {
-    await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ name: name.value, labels: labels.value }) })
-    toast(t('已新建订阅 {name}', { name: name.value.trim() }))
-    name.value = ''
-    labels.value = []
-    await load()
-  } catch (e) {
-    error.value = e instanceof ApiError ? e.message : String(e)
-  }
+  await runAction('sub:new', t('新建订阅'), async () => {
+    error.value = ''
+    try {
+      await api('/api/subscriptions', { method: 'POST', body: JSON.stringify({ name: name.value, labels: labels.value }) })
+      toast(t('已新建订阅 {name}', { name: name.value.trim() }))
+      name.value = ''
+      labels.value = []
+      await load()
+    } catch (e) {
+      error.value = e instanceof ApiError ? e.message : String(e)
+    }
+  })
 }
 async function reset(s: Subscription) {
   if (!(await confirmAction({ title: t('重置 {name} 的地址？', { name: s.name }), body: t('旧地址立即失效，用它的客户端要换成新地址。地址泄露了就该重置。'), ok: t('重置地址'), danger: true }))) return
-  try {
-    await api(`/api/subscriptions/${s.id}/reset`, { method: 'POST' })
-    toast(t('{name} 的地址已重置', { name: s.name }))
-    await load()
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`sub:${s.id}`, t('重置地址'), async () => {
+    try {
+      await api(`/api/subscriptions/${s.id}/reset`, { method: 'POST' })
+      toast(t('{name} 的地址已重置', { name: s.name }))
+      await load()
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 async function remove(s: Subscription) {
   if (!(await confirmAction({ title: t('删除订阅 {name}？', { name: s.name }), body: t('用它的客户端将拿不到节点。'), ok: t('删除'), danger: true }))) return
-  try {
-    await api(`/api/subscriptions/${s.id}`, { method: 'DELETE' })
-    toast(t('已删除 {name}', { name: s.name }))
-    await load()
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`sub:${s.id}`, t('删除 {name}', { name: s.name }), async () => {
+    try {
+      await api(`/api/subscriptions/${s.id}`, { method: 'DELETE' })
+      toast(t('已删除 {name}', { name: s.name }))
+      await load()
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 async function chooseTemplate(s: Subscription, format: string, value: string) {
-  const templates = { ...s.templates }
-  if (value) templates[format] = Number(value)
-  else delete templates[format]
-  try {
-    await api(`/api/subscriptions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ templates }) })
-    await load()
-  } catch (e) {
-    error.value = e instanceof ApiError ? e.message : String(e)
-  }
+  await runAction(`sub:${s.id}`, t('保存 {name}', { name: s.name }), async () => {
+    const templates = { ...s.templates }
+    if (value) templates[format] = Number(value)
+    else delete templates[format]
+    try {
+      await api(`/api/subscriptions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ templates }) })
+      await load()
+    } catch (e) {
+      error.value = e instanceof ApiError ? e.message : String(e)
+    }
+  })
 }
 
 // ── the template editor ──────────────────────────────────────────────────────
-const editor = reactive({ open: false, id: 0, format: 'clash', name: '', body: '', error: '', busy: false })
+const editor = reactive({ open: false, id: 0, format: 'clash', name: '', body: '', error: '' })
 const editing = computed(() => editor.id > 0)
 const placeholderHelp = computed(() => t('占位符：{{proxies}} 单独一行写节点；{{names}} 节点名列表（每个后面带逗号）；{{names_list}} 不带尾逗号的节点名；{{sub_url}} 这个订阅的地址；{{name}} 订阅名称。Clash 还可以用 {{provider_url}} 让客户端自己从订阅拉取节点（内置的 Clash 模板就是这样）；两者都用时，用 {{provider_exclude}} 排掉已内联的节点。'))
 function startNew(format = 'clash') {
@@ -124,27 +133,28 @@ function startEdit(tp: Template) {
   Object.assign(editor, { open: true, id: tp.id, format: tp.format, name: tp.name, body: tp.body, error: '' })
 }
 async function saveTemplate() {
-  editor.error = ''
-  editor.busy = true
-  try {
-    if (editing.value) await api(`/api/templates/${editor.id}`, { method: 'PUT', body: JSON.stringify({ name: editor.name, body: editor.body }) })
-    else await api('/api/templates', { method: 'POST', body: JSON.stringify({ name: editor.name, format: editor.format, body: editor.body }) })
-    editor.open = false
-    await load()
-  } catch (e) {
-    editor.error = e instanceof ApiError && e.errors.length ? e.errors.join('；') : String((e as Error).message)
-  } finally {
-    editor.busy = false
-  }
+  await runAction(`template:${editor.id}`, t('保存 {name}', { name: editor.name }), async () => {
+    editor.error = ''
+    try {
+      if (editing.value) await api(`/api/templates/${editor.id}`, { method: 'PUT', body: JSON.stringify({ name: editor.name, body: editor.body }) })
+      else await api('/api/templates', { method: 'POST', body: JSON.stringify({ name: editor.name, format: editor.format, body: editor.body }) })
+      editor.open = false
+      await load()
+    } catch (e) {
+      editor.error = e instanceof ApiError && e.errors.length ? e.errors.join('；') : String((e as Error).message)
+    }
+  })
 }
 async function removeTemplate(tp: Template) {
   if (!(await confirmAction({ title: t('删除模板 {name}？', { name: tp.name }), body: t('用它的订阅改回内置模板。'), ok: t('删除'), danger: true }))) return
-  try {
-    await api(`/api/templates/${tp.id}`, { method: 'DELETE' })
-    await load()
-  } catch (e) {
-    toast(errorText(e), 'err')
-  }
+  await runAction(`template:${tp.id}`, t('删除 {name}', { name: tp.name }), async () => {
+    try {
+      await api(`/api/templates/${tp.id}`, { method: 'DELETE' })
+      await load()
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
 }
 </script>
 
@@ -171,7 +181,7 @@ async function removeTemplate(tp: Template) {
       </div>
     </div>
     <div v-if="error" class="notice err">{{ error }}</div>
-    <button class="btn primary" type="submit" :disabled="!name.trim()" data-test="sub-create"><Icon name="plus" />{{ t('新建订阅') }}</button>
+    <button class="btn primary" type="submit" :disabled="!name.trim() || isRunning('sub:new')" data-test="sub-create"><Icon name="plus" />{{ t('新建订阅') }}</button>
   </form>
 
   <div v-for="s in subs" :key="s.id" class="card sub-card" :data-test="`sub-${s.name}`">
@@ -183,14 +193,14 @@ async function removeTemplate(tp: Template) {
       </div>
       <div class="hstack">
         <span class="muted small" :title="localTime(s.last_used)">{{ s.last_used ? t('客户端 {when}更新过', { when: ago(s.last_used) }) : t('还没有客户端用过') }}</span>
-        <button class="btn small ghost" @click="reset(s)"><Icon name="refresh" />{{ t('重置地址') }}</button>
-        <button class="btn small ghost danger" @click="remove(s)"><Icon name="trash" />{{ t('删除') }}</button>
+        <button class="btn small ghost" :disabled="isRunning(`sub:${s.id}`)" @click="reset(s)"><Icon name="refresh" />{{ t('重置地址') }}</button>
+        <button class="btn small ghost danger" :disabled="isRunning(`sub:${s.id}`)" @click="remove(s)"><Icon name="trash" />{{ t('删除') }}</button>
       </div>
     </div>
     <div v-for="f in formats.filter((x) => !x.id || open.has(s.id))" :key="f.id" class="sub-row">
       <div class="sub-format">
         <div><b>{{ t(f.label) }}</b></div><div class="muted small">{{ t(f.help) }}</div>
-        <select v-if="f.id" class="select small" style="margin-top: 4px; max-width: 220px; padding: 4px 8px" :value="s.templates[f.id] ?? ''"
+        <select v-if="f.id" class="select small" style="margin-top: 4px; max-width: 220px; padding: 4px 8px" :value="s.templates[f.id] ?? ''" :disabled="isRunning(`sub:${s.id}`)"
           :data-test="`sub-tpl-${s.name}-${f.id}`" @change="chooseTemplate(s, f.id, ($event.target as HTMLSelectElement).value)">
           <option value="">{{ t('内置模板（基础分流）') }}</option>
           <option v-for="tp in customOf(f.id)" :key="tp.id" :value="tp.id">{{ tp.name }}</option>
@@ -215,7 +225,7 @@ async function removeTemplate(tp: Template) {
       <tbody>
         <tr v-for="tp in tpl?.custom ?? []" :key="tp.id" :data-test="`tpl-${tp.name}`">
           <td><b>{{ tp.name }}</b></td><td :data-label="t('格式')">{{ tpl?.formats[tp.format] ?? tp.format }}</td><td :data-label="t('更新时间')">{{ localTime(tp.updated_at ?? tp.created_at) }}</td>
-          <td class="actions"><span class="row-actions"><button class="btn small ghost" @click="startEdit(tp)"><Icon name="edit" />{{ t('编辑') }}</button> <button class="btn small ghost danger" @click="removeTemplate(tp)"><Icon name="trash" />{{ t('删除') }}</button></span></td>
+          <td class="actions"><span class="row-actions"><button class="btn small ghost" :disabled="isRunning(`template:${tp.id}`)" @click="startEdit(tp)"><Icon name="edit" />{{ t('编辑') }}</button> <button class="btn small ghost danger" :disabled="isRunning(`template:${tp.id}`)" @click="removeTemplate(tp)"><Icon name="trash" />{{ t('删除') }}</button></span></td>
         </tr>
       </tbody>
     </table>
@@ -243,7 +253,7 @@ async function removeTemplate(tp: Template) {
     </div>
     <template #foot>
       <button class="btn ghost" type="button" @click="editor.open = false">{{ t('取消') }}</button>
-      <button class="btn primary" type="button" :disabled="editor.busy" data-test="tpl-save" @click="saveTemplate">{{ editor.busy ? t('保存中…') : t('保存') }}</button>
+      <button class="btn primary" type="button" :disabled="isRunning(`template:${editor.id}`)" data-test="tpl-save" @click="saveTemplate">{{ isRunning(`template:${editor.id}`) ? t('保存中…') : t('保存') }}</button>
     </template>
   </Modal>
 </template>

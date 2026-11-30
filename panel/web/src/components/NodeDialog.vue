@@ -11,6 +11,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { PROTOCOLS, ENGINE_LABELS, EXIT_FIELDS, OWN_SITE_VARIANTS as OWN_SITE, REALITY_TARGETS, activeFields, flagOf, isSiteDomain, validateNode, variantCanMount443, type Engine, type Field } from '@shared/protocols'
 import { api, ApiError, errorText, type PanelNode, type Server } from '../api'
+import { isRunning, runAction, underWay } from '../tasks'
 import { toast } from '../ui'
 import { t } from '../i18n'
 import { protoText as pt } from '../locales/protocols'
@@ -47,7 +48,8 @@ const form = reactive({
 })
 const params = reactive<Record<string, unknown>>({ ...(props.node?.params ?? {}) })
 const errors = ref<string[]>([])
-const busy = ref(false)
+const actionKey = props.node ? `node:${props.node.id}` : 'node:new'
+const busy = computed(() => isRunning(actionKey))
 // the list has no settings: an edit reads them first (passwords come masked)
 const loading = ref(editing.value && !props.node?.params)
 onMounted(async () => {
@@ -234,16 +236,22 @@ const targetOptions = computed<ComboOption[]>(() => {
 })
 const target = computed(() => String(params.target ?? '').trim().toLowerCase())
 const targetProbe = computed(() => probes[target.value])
+// one at a time per server, this dialog's or an earlier one's
+const probeBusy = computed(() => !!probing.value || (!!server.value && (underWay('reality.probe', server.value.id) || isRunning(`probe:${server.value.id}`))))
 const canProbe = computed(() => !!server.value && server.value.status !== 'pending')
 let alive = true
 onUnmounted(() => { alive = false })
 async function probe(hosts: string[], which: 'one' | 'all') {
   probeError.value = ''
-  if (!server.value) return
+  if (!server.value || probeBusy.value) return
   probing.value = which
   const gen = probeGen
   try {
-    const { task_id } = await api<{ task_id: number }>(`/api/servers/${server.value.id}/probe`, { method: 'POST', body: JSON.stringify({ hosts }) })
+    const s = server.value
+    const sent = await runAction(`probe:${s.id}`, t('从 {server} 探测网站', { server: s.name }), () =>
+      api<{ task_id: number }>(`/api/servers/${s.id}/probe`, { method: 'POST', body: JSON.stringify({ hosts }) }))
+    if (!sent) return
+    const { task_id } = sent
     // the server picks the task up at its next sync; each site takes a few seconds
     const deadline = Date.now() + (which === 'all' ? 4 : 2) * 60_000
     while (alive && Date.now() < deadline) {
@@ -285,37 +293,36 @@ async function submit() {
   if (!v.ok) { showErrors(v.errors); return }
   const resetDay = num(form.resetDay) ?? 1
   if (!Number.isInteger(resetDay) || resetDay < 1 || resetDay > 28) { errors.value = [t('流量重置日：1-28')]; tab.value = 'basic'; return }
-  busy.value = true
-  try {
-    if (editing.value) {
-      const saved = await api<PanelNode>(`/api/nodes/${props.node!.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ address: input.address, port: input.port, public_port: input.public_port,
-          traffic_limit_gb: input.traffic_limit_gb, reset_day: resetDay, labels: input.labels, params: input.params,
-          display_name: input.display_name }),
+  await runAction(actionKey, editing.value ? t('修改节点 {node}', { node: input.name }) : t('新建节点'), async () => {
+    try {
+      if (editing.value) {
+        const saved = await api<PanelNode>(`/api/nodes/${props.node!.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ address: input.address, port: input.port, public_port: input.public_port,
+            traffic_limit_gb: input.traffic_limit_gb, reset_day: resetDay, labels: input.labels, params: input.params,
+            display_name: input.display_name }),
+        })
+        // only the display name changed: the panel keeps that, nothing goes to the server
+        toast(saved.status === 'queued' ? t('已保存 {name}，正在下发到服务器', { name: props.node!.name }) : t('已保存 {name}', { name: props.node!.name }))
+        emit('close')
+        return
+      }
+      let serverId = form.server
+      let serverName = server.value?.name ?? ''
+      if (serverId === 'new') {
+        const s = await api<{ id: number }>('/api/servers', { method: 'POST', body: JSON.stringify({ name: form.newServer.trim() }) })
+        serverId = s.id
+        serverName = form.newServer.trim().toLowerCase()
+      }
+      const r = await api<{ status: string; joined: boolean; install_command?: string }>('/api/nodes', {
+        method: 'POST', body: JSON.stringify({ ...input, reset_day: resetDay, server_id: serverId }),
       })
-      // only the display name changed: the panel keeps that, nothing goes to the server
-      toast(saved.status === 'queued' ? t('已保存 {name}，正在下发到服务器', { name: props.node!.name }) : t('已保存 {name}', { name: props.node!.name }))
-      emit('close')
-      return
+      result.value = { ...r, serverName, standalone: engine.value === 'standalone' }
+      emit('created')
+    } catch (e) {
+      showErrors(e instanceof ApiError && e.errors.length ? e.errors : [String((e as Error).message)])
     }
-    let serverId = form.server
-    let serverName = server.value?.name ?? ''
-    if (serverId === 'new') {
-      const s = await api<{ id: number }>('/api/servers', { method: 'POST', body: JSON.stringify({ name: form.newServer.trim() }) })
-      serverId = s.id
-      serverName = form.newServer.trim().toLowerCase()
-    }
-    const r = await api<{ status: string; joined: boolean; install_command?: string }>('/api/nodes', {
-      method: 'POST', body: JSON.stringify({ ...input, reset_day: resetDay, server_id: serverId }),
-    })
-    result.value = { ...r, serverName, standalone: engine.value === 'standalone' }
-    emit('created')
-  } catch (e) {
-    showErrors(e instanceof ApiError && e.errors.length ? e.errors : [String((e as Error).message)])
-  } finally {
-    busy.value = false
-  }
+  })
 }
 // the errors, on the tab of the first one, with the field it names in view
 // (the list sits at the top; the field may be far below it)
@@ -371,8 +378,8 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
         <!-- the tabs and the errors stay in view while the form scrolls -->
         <div v-if="variant || errors.length" class="dialog-sticky">
           <nav v-if="variant" class="tabs" data-test="tabs">
-            <button v-for="t in tabs" :key="t.id" type="button" :class="{ on: tab === t.id }" :data-test="`tab-${t.id}`" @click="openTab(t.id)">
-              {{ t.label }}<span v-if="errorTabs.has(t.id)" class="dot-err" />
+            <button v-for="x in tabs" :key="x.id" type="button" :class="{ on: tab === x.id }" :data-test="`tab-${x.id}`" @click="openTab(x.id)">
+              {{ x.label }}<span v-if="errorTabs.has(x.id)" class="dot-err" />
             </button>
           </nav>
           <ul v-if="errors.length" class="errors" data-test="errors"><li v-for="e in errors" :key="e">{{ e }}</li></ul>
@@ -488,9 +495,10 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
         </template>
 
         <!-- the protocol's own settings, 伪装 / TLS, 出口分流 -->
-        <template v-for="t in (['protocol', 'security', 'exit'] as const)" :key="t">
-          <template v-if="tab === t && variant">
-            <template v-for="f in fieldsIn(t)" :key="f.key">
+        <!-- not named t: that would hide the translation function in here -->
+        <template v-for="section in (['protocol', 'security', 'exit'] as const)" :key="section">
+          <template v-if="tab === section && variant">
+            <template v-for="f in fieldsIn(section)" :key="f.key">
               <div class="field">
                 <label v-if="f.type !== 'bool'">{{ pt(f.label) }}<span v-if="f.required"> *</span> <span v-if="f.tip" class="tip" tabindex="0" role="img" :aria-label="pt(f.tip)">ⓘ</span></label>
                 <div v-if="asCards(f)" class="choice-cards" :data-test="`param-${f.key}`">
@@ -512,10 +520,10 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
                 <label v-else-if="f.type === 'bool'" class="check"><input v-model="params[f.key]" type="checkbox" :data-test="`param-${f.key}`"> {{ pt(f.label) }}</label>
                 <div v-else-if="f.key === 'target'" class="input-btn">
                   <ComboBox :model-value="params[f.key] as string" :options="targetOptions" :placeholder="pt(f.placeholder ?? '')" :test="`param-${f.key}`" @update:model-value="(v) => (params[f.key] = v)" />
-                  <button type="button" class="btn" :disabled="!canProbe || !!probing || !isSiteDomain(target)" data-test="probe-one" @click="probe([target], 'one')">
+                  <button type="button" class="btn" :disabled="!canProbe || probeBusy || !isSiteDomain(target)" data-test="probe-one" @click="probe([target], 'one')">
                     <span v-if="probing === 'one'" class="spinner" />{{ t('探测') }}
                   </button>
-                  <button type="button" class="btn" :disabled="!canProbe || !!probing" data-test="probe-all" @click="probe(REALITY_TARGETS.map((x) => x.value), 'all')">
+                  <button type="button" class="btn" :disabled="!canProbe || probeBusy" data-test="probe-all" @click="probe(REALITY_TARGETS.map((x) => x.value), 'all')">
                     <span v-if="probing === 'all'" class="spinner" />{{ t('扫描全部') }}
                   </button>
                 </div>
@@ -526,7 +534,7 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
                 <div v-if="f.help" class="help">{{ pt(f.help) }}</div>
                 <template v-if="f.key === 'target'">
                   <div v-if="!canProbe" class="help">{{ t('服务器接入面板后，可以从它那里探测这些网站能不能用。') }}</div>
-                  <div v-else-if="probing" class="help">{{ probing === 'all' ? t('正在从 {s} 探测全部 {n} 个网站，约一两分钟…', { s: server?.name ?? '', n: REALITY_TARGETS.length }) : t('正在从 {s} 探测…', { s: server?.name ?? '' }) }}</div>
+                  <div v-else-if="probeBusy" class="help">{{ probing === 'all' ? t('正在从 {s} 探测全部 {n} 个网站，约一两分钟…', { s: server?.name ?? '', n: REALITY_TARGETS.length }) : t('正在从 {s} 探测…', { s: server?.name ?? '' }) }}</div>
                   <div v-if="probeError" class="error-text" data-test="probe-error">{{ probeError }}</div>
                   <div v-if="probeRows.length" class="probe-scroll">
                   <table class="probe-table" data-test="probe-results">

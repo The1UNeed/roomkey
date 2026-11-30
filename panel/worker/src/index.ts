@@ -14,6 +14,7 @@ import { buildSubscription, displayName, pickFormat, renamed, type SubNode } fro
 import { BUILTIN_TEMPLATES, FORMAT_LABELS, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
 import { activeFields, currentVariant, findVariant, isSiteDomain, trafficTag, validateNode, type NodeInput } from '../../shared/protocols'
 import { registerUpdateRoutes, updateCron, type UpdateDeps } from './updates'
+import { endOverdueUpdates, enqueueOnce, finishUpdateStmts, registerTaskRoutes, taskOnceStmt } from './tasks'
 import { applyLeaveUsage, cron as roomkeyCron, onSync as roomkeySync, reconcileUsers, registerRoutes as registerRoomkey, stackRepo, userSubscription, userSyncResult, type Deps } from './roomkey'
 
 // not exported: every export of a Worker's main module is taken for an entrypoint
@@ -536,7 +537,9 @@ app.post('/api/servers/:id/upgrade-agent', async (c) => {
   const s = await getServer(c.env, c.req.param('id'))
   if (!s) return c.json(fail('not_found', 'no such server'), 404)
   if (!s.agent_token_hash) return c.json(fail('not_joined', 'the server has not joined yet'), 409)
-  await enqueue(c.env, s.id, null, { kind: 'agent.update' })
+  // one at a time: a second click, or another tab, starts nothing
+  await endOverdueUpdates(c.env, AGENT_VERSION)
+  if (!(await enqueueOnce(c.env, s.id, null, { kind: 'agent.update' }))) return c.json({ status: 'queued', already: true }, 202)
   await audit(c.env, 'server.upgrade-agent', s.name, s.agent_version === AGENT_VERSION
     ? `更新 roomkey（roomkey-agent 已是 ${AGENT_VERSION}）` : `${s.agent_version ?? '未知'} → ${AGENT_VERSION}`)
   return c.json({ status: 'queued' }, 202)
@@ -572,11 +575,14 @@ app.delete('/api/servers/:id', async (c) => {
   // leaving server is handed nothing but its leave, so no create can start
   // between this check and the plan. (A node forgotten with ?force=1 is the
   // owner's call: its task no longer counts.)
+  // An update under way could put roomkey-agent back after it was removed.
+  await endOverdueUpdates(c.env, AGENT_VERSION)
   const reserved = await c.env.DB.prepare(`UPDATE servers SET leaving = 1, leave_error = NULL WHERE id = ?
       AND NOT EXISTS (SELECT 1 FROM tasks WHERE server_id = ? AND kind = 'agent.leave' AND status IN ('queued', 'running'))
       AND NOT EXISTS (SELECT 1 FROM tasks WHERE server_id = ? AND status = 'running' AND node_id IS NOT NULL
-        AND kind IN ('node.add', 'node.update', 'node.delete', 'standalone.install', 'standalone.remove'))`).bind(s.id, s.id, s.id).run()
-  if (!reserved.meta.changes) return c.json(fail('busy', `${s.name} 正在处理节点任务：等它完成后再移除（服务器不再上线的话，选「只从面板移除」）`), 409)
+        AND kind IN ('node.add', 'node.update', 'node.delete', 'standalone.install', 'standalone.remove'))
+      AND NOT EXISTS (SELECT 1 FROM tasks WHERE server_id = ? AND kind = 'agent.update' AND status IN ('running', 'installing'))`).bind(s.id, s.id, s.id, s.id).run()
+  if (!reserved.meta.changes) return c.json(fail('busy', `${s.name} 正在更新或处理节点任务：等它完成后再移除（服务器不再上线的话，选「只从面板移除」）`), 409)
   // Only what roomkey-agent confirmed it created: a create that never ran, failed
   // or met a node made by hand there (a conflict) is not the panel's to remove.
   const { results } = await c.env.DB.prepare(`SELECT * FROM nodes WHERE server_id = ? AND owned = 1`).bind(s.id).all<NodeRow>()
@@ -589,8 +595,9 @@ app.delete('/api/servers/:id', async (c) => {
   // never "leaving" for long without the task that does it
   try {
     await c.env.DB.batch([
-      c.env.DB.prepare(`DELETE FROM tasks WHERE server_id = ? AND status = 'queued'`).bind(s.id),
-      await taskStmt(c.env, s.id, null, { kind: 'agent.leave', data: plan }),
+      // (not a leave another request queued meanwhile: there is only ever one)
+      c.env.DB.prepare(`DELETE FROM tasks WHERE server_id = ? AND status = 'queued' AND kind != 'agent.leave'`).bind(s.id),
+      await taskOnceStmt(c.env, s.id, null, { kind: 'agent.leave', data: plan }),
     ])
   } catch (e) {
     await c.env.DB.prepare(`UPDATE servers SET leaving = 0, leave_error = ? WHERE id = ?`).bind(`没能开始移除：${(e as Error).message}`.slice(0, 500), s.id).run()
@@ -606,8 +613,7 @@ app.post('/api/servers/:id/status', async (c) => {
   const s = await getServer(c.env, c.req.param('id'))
   if (!s) return c.json(fail('not_found', 'no such server'), 404)
   if (!s.agent_token_hash) return c.json(fail('not_joined', 'the server has not joined yet'), 409)
-  await enqueue(c.env, s.id, null, { kind: 'status' })
-  await audit(c.env, 'server.diagnose', s.name)
+  if (await enqueueOnce(c.env, s.id, null, { kind: 'status' })) await audit(c.env, 'server.diagnose', s.name)
   return c.json({ status: 'queued' }, 202)
 })
 
@@ -630,11 +636,10 @@ app.post('/api/servers/:id/check', async (c) => {
     return c.json(fail('agent_too_old', `${s.name} 的 roomkey-agent 是 ${s.agent_version ?? '旧版'}，IP 检测要 ${CHECK_AGENT} 以上：先在 ⋯ 里升级 roomkey-agent`), 409)
   const body = await c.req.json<{ family?: unknown }>().catch(() => ({} as { family?: unknown }))
   const family = body.family === '4' || body.family === '6' ? body.family : ''
-  if (await c.env.DB.prepare(`SELECT 1 FROM tasks WHERE server_id = ? AND kind = 'check.run' AND status IN ('queued', 'running') LIMIT 1`).bind(s.id).first())
-    return c.json({ status: 'queued' }, 202)   // one is on its way already
   const keys = await ipcheckKeys(c.env)
   const data = { ...(family ? { family } : {}), ...(Object.keys(keys).length ? { keys } : {}) }
-  await enqueue(c.env, s.id, null, { kind: 'check.run', ...(Object.keys(data).length ? { data } : {}) })
+  if (!(await enqueueOnce(c.env, s.id, null, { kind: 'check.run', ...(Object.keys(data).length ? { data } : {}) })))
+    return c.json({ status: 'queued' }, 202)   // one is on its way already
   await audit(c.env, 'server.check', s.name, family ? `IPv${family}` : '')
   return c.json({ status: 'queued' }, 202)
 })
@@ -652,7 +657,8 @@ app.post('/api/servers/:id/probe', async (c) => {
   const hosts = Array.isArray(body.hosts) ? [...new Set(body.hosts.map((h) => String(h).trim().toLowerCase()))] : []
   if (!hosts.length || hosts.length > 12 || !hosts.every(isSiteDomain))
     return c.json(fail('invalid', '要探测的网站：1-12 个域名，例如 www.samsung.com'), 400)
-  const id = await enqueue(c.env, s.id, null, { kind: 'reality.probe', data: { hosts } })
+  const id = await enqueueOnce(c.env, s.id, null, { kind: 'reality.probe', data: { hosts } })
+  if (id === null) return c.json(fail('busy', `${s.name} 正在探测别的网站：等它完成后再试`), 409)
   return c.json({ task_id: id }, 202)
 })
 
@@ -823,11 +829,13 @@ app.patch('/api/nodes/:id', async (c) => {
     return c.json(await publicNode(c.env, updated))
   }
   const status = joined && (onServer || n.status === 'failed') ? 'queued' : n.status
-  await c.env.DB.prepare(
+  // only from the status read above: of two changes at once, one goes out
+  const claimed = await c.env.DB.prepare(
     `UPDATE nodes SET address = ?, port = ?, public_port = ?, traffic_limit_gb = ?, reset_day = ?, labels = ?, params_enc = ?,
-            display_name = ?, status = ?, last_error = NULL WHERE id = ?`)
+            display_name = ?, status = ?, last_error = NULL WHERE id = ? AND status = ?`)
     .bind(input.address, input.port, input.public_port ?? null, input.traffic_limit_gb ?? 0, resetDay,
-      JSON.stringify(cleanLabels(input.labels)), await encrypt(c.env.TOKEN_KEY, JSON.stringify(params)), dn, status, n.id).run()
+      JSON.stringify(cleanLabels(input.labels)), await encrypt(c.env.TOKEN_KEY, JSON.stringify(params)), dn, status, n.id, n.status).run()
+  if (!claimed.meta.changes) return c.json(fail('busy', '节点正在下发或删除，稍后再改'), 409)
   const updated = (await getNode(c.env, n.id))!
   // a node the panel owns is changed in place (or made again if it is gone);
   // one it does not own yet is a first create again (applyStmts)
@@ -857,10 +865,22 @@ app.delete('/api/nodes/:id', async (c) => {
   // conflict) is only forgotten here.
   if (!force && n.owned && server?.agent_token_hash && n.status !== 'waiting') {
     if (n.status !== 'deleting') {
-      await enqueue(c.env, n.server_id, n.id, n.engine === 'standalone'
-        ? { kind: 'standalone.remove', protocol: n.core_protocol }
-        : { kind: 'node.delete', core: n.engine, protocol: n.core_protocol, tag: n.name })
-      await c.env.DB.prepare(`UPDATE nodes SET status = 'deleting' WHERE id = ?`).bind(n.id).run()
+      // only from the status read above: of two requests at once (two removals,
+      // or a removal and a change), one goes out
+      const claimed = await c.env.DB.prepare(`UPDATE nodes SET status = 'deleting' WHERE id = ? AND status = ?`).bind(n.id, n.status).run()
+      if (!claimed.meta.changes) {
+        const now = await getNode(c.env, n.id)
+        return now && now.status !== 'deleting' ? c.json(fail('busy', '节点正在下发：等它完成后再删除'), 409) : c.json({ status: 'deleting' }, 202)
+      }
+      try {
+        await enqueue(c.env, n.server_id, n.id, n.engine === 'standalone'
+          ? { kind: 'standalone.remove', protocol: n.core_protocol }
+          : { kind: 'node.delete', core: n.engine, protocol: n.core_protocol, tag: n.name })
+      } catch (e) {
+        // never "deleting" with nothing on its way
+        await c.env.DB.prepare(`UPDATE nodes SET status = ? WHERE id = ? AND status = 'deleting'`).bind(n.status, n.id).run()
+        throw e
+      }
       await audit(c.env, 'node.delete', `${server.name}/${n.name}`)
     }
     return c.json({ status: 'deleting' }, 202)
@@ -903,10 +923,11 @@ app.get('/api/traffic', async (c) => {
   return c.json({ days, nodes: nodes.map((n) => ({ ...n, traffic_paused: !!n.traffic_paused })), daily, per_node: perNode })
 })
 
-// Ask every joined server for its counters now (they arrive within seconds).
+// Ask every server that is online for its counters now (they arrive within
+// seconds); one that is offline sends them when it is back.
 app.post('/api/traffic/refresh', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT id FROM servers WHERE agent_token_hash IS NOT NULL').all<{ id: number }>()
-  const stmts = await Promise.all(results.map((s) => taskStmt(c.env, s.id, null, { kind: 'traffic.report' })))
+  const { results } = await c.env.DB.prepare(`SELECT id FROM servers s WHERE ${serverStatusSQL(c.env)} = 'online'`).all<{ id: number }>()
+  const stmts = await Promise.all(results.map((s) => taskOnceStmt(c.env, s.id, null, { kind: 'traffic.report' })))
   if (stmts.length) await c.env.DB.batch(stmts)
   return c.json({ servers: results.length }, 202)
 })
@@ -916,8 +937,7 @@ app.post('/api/nodes/:id/traffic/reset', async (c) => {
   const n = await getNode(c.env, c.req.param('id'))
   if (!n) return c.json(fail('not_found', 'no such node'), 404)
   if (n.status !== 'applied') return c.json(fail('not_applied', 'the node is not running on its server'), 409)
-  await enqueue(c.env, n.server_id, n.id, { kind: 'traffic.reset', tag: trafficTag(n) })
-  await audit(c.env, 'traffic.reset', n.name)
+  if (await enqueueOnce(c.env, n.server_id, n.id, { kind: 'traffic.reset', tag: trafficTag(n) })) await audit(c.env, 'traffic.reset', n.name)
   return c.json({ status: 'queued' }, 202)
 })
 
@@ -1661,15 +1681,20 @@ app.post('/api/agent/sync', async (c) => {
   const asn = typeof cf?.asn === 'number' && cf.asn > 0 ? cf.asn : null
   const country = typeof cf?.country === 'string' && /^[A-Z]{2}$/.test(cf.country) ? cf.country : null
   const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : null)
-  // the syncs of this minute counted in the same write (no extra round trip)
-  const seen = await c.env.DB.prepare(`UPDATE servers SET last_seen = datetime('now'), hostname = COALESCE(?, hostname),
+  // the syncs of this minute counted in the same write (no extra round trip);
+  // an update these versions finish ends with them, or a sync that stops
+  // after this would leave it open with nothing more to tell it by
+  const [counted] = await c.env.DB.batch<{ sync_count: number }>([c.env.DB.prepare(`UPDATE servers SET last_seen = datetime('now'), hostname = COALESCE(?, hostname),
       agent_version = COALESCE(?, agent_version), stack_version = COALESCE(?, stack_version), last_ip = COALESCE(?, last_ip),
       asn = COALESCE(?, asn), country = COALESCE(?, country),
       sync_count = CASE WHEN sync_window IS NULL OR sync_window < datetime('now', '-60 seconds') THEN 1 ELSE sync_count + 1 END,
       sync_window = CASE WHEN sync_window IS NULL OR sync_window < datetime('now', '-60 seconds') THEN datetime('now') ELSE sync_window END
       WHERE id = ? RETURNING sync_count`)
     .bind(str(body.hostname, 64), str(body.agent_version, 16), str(body.stack_version ?? body.psm_version, 40),
-      ip && /^[0-9a-fA-F:.]{2,45}$/.test(ip) ? ip : null, asn, country, server.id).first<{ sync_count: number }>()
+      ip && /^[0-9a-fA-F:.]{2,45}$/.test(ip) ? ip : null, asn, country, server.id),
+    ...finishUpdateStmts(c.env, server.id, { agent: server.agent_version, stack: server.stack_version },
+      { agent: str(body.agent_version, 16), stack: str(body.stack_version ?? body.psm_version, 40) }, AGENT_VERSION)])
+  const seen = counted.results[0]
   // roomkey-agent keeps its results when told this, and comes back later
   if ((seen?.sync_count ?? 0) > SYNCS_PER_MINUTE) return c.json(fail('too_many', 'too many syncs; slow down'), 429)
 
@@ -1725,6 +1750,11 @@ app.post('/api/agent/sync', async (c) => {
         console.error(`sync ${server.name}: database unavailable`, e2)
         return c.json(fail('unavailable', 'the panel could not record the results; send them again'), 503)
       }
+      continue
+    }
+    // taken, not done: the upgrade starts once roomkey-agent knows this arrived (tasks.ts)
+    if (t.kind === 'agent.update' && ok) {
+      await c.env.DB.prepare(`UPDATE tasks SET status = 'installing', claimed_at = datetime('now') WHERE id = ? AND status = 'running'`).bind(t.id).run()
       continue
     }
     await c.env.DB.prepare(`UPDATE tasks SET status = ?, error = ?, finished_at = datetime('now') WHERE id = ? AND status = 'running'`)
@@ -1811,7 +1841,7 @@ app.get('/api/overview', async (c) => {
 
 // roomkey: users, host names, local page codes, alerts, backup (roomkey.ts)
 const deps: Deps = {
-  audit, taskStmt: (env, serverId, nodeId, task) => taskStmt(env, serverId, nodeId, task), enqueue: (env, serverId, nodeId, task) => enqueue(env, serverId, nodeId, task),
+  audit, taskStmt: (env, serverId, nodeId, task) => taskStmt(env, serverId, nodeId, task), enqueueOnce,
   panelUrl, randomToken, sha256Hex, idOf, fail, versionAtLeast, syncInterval,
   // as an edit of the port in the panel: metering on the new port, and the
   // node's links asked for again
@@ -1825,8 +1855,9 @@ const deps: Deps = {
   },
 }
 registerRoomkey(app, deps)
-const updateDeps: UpdateDeps = { audit, enqueue, fail, versionAtLeast, panelVersion: PANEL_VERSION, agentVersion: AGENT_VERSION }
+const updateDeps: UpdateDeps = { audit, enqueueOnce, fail, versionAtLeast, panelVersion: PANEL_VERSION, agentVersion: AGENT_VERSION }
 registerUpdateRoutes(app, updateDeps)
+registerTaskRoutes(app, { idOf, syncInterval, agentVersion: AGENT_VERSION })
 
 app.all('/api/*', (c) => c.json(fail('not_found', 'no such endpoint'), 404))
 // everything else is the panel's pages (the Worker runs first for every path,

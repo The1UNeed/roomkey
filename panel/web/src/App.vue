@@ -6,6 +6,8 @@ import Login from './components/Login.vue'
 import Hosts from './components/Hosts.vue'
 import Icon from './components/Icon.vue'
 import Footer from './components/Footer.vue'
+import { runAction } from './tasks'
+import TaskDock from './components/TaskDock.vue'
 
 // A hash route per page (#/users, #/servers …). Each page is its own chunk,
 // fetched the first time it is opened: the sign-in page loads none of them.
@@ -51,8 +53,10 @@ async function checkSession() {
   }
 }
 async function logout() {
-  await api('/api/logout', { method: 'POST' }).catch(() => undefined)
-  auth.value = 'signed-out'
+  await runAction('logout', t('退出登录'), async () => {
+    await api('/api/logout', { method: 'POST' }).catch(() => undefined)
+    auth.value = 'signed-out'
+  })
 }
 
 // The theme: the system's, or the one picked (kept in this browser).
@@ -112,6 +116,7 @@ onMounted(() => {
       <component :is="page.component" :key="page.id" />
     </main>
     <Footer :version="version ? `v${version}` : ''" />
+    <TaskDock />
   </template>
   <Hosts />
 </template>
