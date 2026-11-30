@@ -543,9 +543,11 @@ await sync({ agent_version: '0.15.0' })
 inbox.length = 0
 ok((await admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['www.amd.com', '10.0.0.1'] })).status === 400, 'a probe takes domains only')
 const probesQ = await Promise.all([1, 2, 3].map(() => admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['WWW.AMD.com', 'www.cloudflare.com'] })))
-const probeQ = probesQ.find((x) => x.status === 202)
-ok(probesQ.filter((x) => x.status === 202).length === 1 && probesQ.filter((x) => x.status === 409).length === 2,
-  'three probes at once: one is queued', JSON.stringify(probesQ.map((x) => x.status)))
+const probeQ = probesQ[0]
+ok(probesQ.every((x) => x.status === 202 && x.data.task_id === probeQ.data.task_id) && probesQ.filter((x) => x.data.already).length === 2
+  && (await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'reality.probe').length === 1,
+  'the same probe three times at once: one is queued, and all three get its task', JSON.stringify(probesQ.map((x) => [x.status, x.data])))
+ok((await admin('POST', `/api/servers/${srv.data.id}/probe`, { hosts: ['www.samsung.com'] })).status === 409, 'a probe of other sites meanwhile is refused')
 ok(probeQ.status === 202 && probeQ.data.task_id, 'a probe is queued for the server')
 const probeT = (await sync({ agent_version: '0.15.0' })).tasks.find((t) => t.kind === 'reality.probe')
 ok(probeT && JSON.stringify(probeT.data.hosts) === '["www.amd.com","www.cloudflare.com"]', 'the server is handed the sites, lower case', JSON.stringify(probeT?.data))
@@ -673,7 +675,12 @@ const syncUp = (extra = {}) => sync({ agent_version: '0.16.0', stack_version: '2
 await syncUp()
 const aliceId = (await users()).alice.id
 await admin('POST', `/api/users/${aliceId}/reset-credentials`)
-ok((await admin('GET', '/api/tasks')).data.some((x) => x.kind === 'user.sync' && x.server === 'hk1'), 'a change to a user is shown on its way to the server')
+const onWay = (await admin('GET', '/api/tasks')).data.find((x) => x.kind === 'user.sync' && x.server === 'hk1' && x.status === 'queued')
+ok(onWay, 'a change to a user is shown on its way to the server')
+d1(`UPDATE servers SET last_seen = datetime('now', '-1 hour') WHERE id = ${srv.data.id}`)
+ok(!(await admin('GET', '/api/tasks')).data.some((x) => x.kind === 'user.sync'), 'a server that is offline: its user list is not listed')
+const waiting = (await admin('GET', `/api/tasks?follow=${onWay.id}`)).data.filter((x) => x.id === onWay.id)
+ok(waiting.length === 1 && waiting[0].status === 'queued' && waiting[0].online === 0, '…but one a page saw on its way stays, as waiting', JSON.stringify(waiting))
 await syncUp()
 const listT = inbox.findLast((t) => t.kind === 'user.sync')
 await syncUp({ results: [{ task_id: listT.id, ok: true, output: { status: 'imported', revision: listT.data.revision, applied: false, ok: false, conflicts: [] } }] })

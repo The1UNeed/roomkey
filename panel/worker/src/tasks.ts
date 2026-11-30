@@ -102,13 +102,14 @@ export function registerTaskRoutes(app: Hono<{ Bindings: Env }>, deps: TaskDeps)
     const columns = `t.id, t.kind, CASE WHEN ${refused} THEN 'failed' ELSE t.status END AS status,
       CASE WHEN ${refused} THEN s.users_error ELSE t.error END AS error,
       t.created_at, t.server_id, t.node_id, s.name AS server, ${online} AS online, n.name AS node`
-    // user lists are kept for every server that is offline, however long: those are not shown
+    // user lists are kept for every server that is offline, however long: those
+    // are not shown, except to a page that saw one on its way (it stays, waiting)
     const shown = `t.kind IN (${SHOWN.map((k) => `'${k}'`).join(', ')}) AND (t.kind != 'user.sync' OR ${online})`
     const [active, followed] = await c.env.DB.batch([
       c.env.DB.prepare(`SELECT ${columns} FROM servers s CROSS JOIN tasks t ON t.server_id = s.id AND t.status IN ${ACTIVE}
           LEFT JOIN nodes n ON n.id = t.node_id WHERE ${shown} ORDER BY t.id`),
       c.env.DB.prepare(`SELECT ${columns} FROM tasks t JOIN servers s ON s.id = t.server_id LEFT JOIN nodes n ON n.id = t.node_id
-          WHERE t.id IN (SELECT value FROM json_each(?)) AND t.status NOT IN ${ACTIVE} ORDER BY t.id`).bind(JSON.stringify(follow)),
+          WHERE t.id IN (SELECT value FROM json_each(?)) AND (t.status NOT IN ${ACTIVE} OR (t.kind = 'user.sync' AND NOT ${online})) ORDER BY t.id`).bind(JSON.stringify(follow)),
     ])
     return c.json([...active.results, ...followed.results])
   })

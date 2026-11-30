@@ -658,7 +658,15 @@ app.post('/api/servers/:id/probe', async (c) => {
   if (!hosts.length || hosts.length > 12 || !hosts.every(isSiteDomain))
     return c.json(fail('invalid', '要探测的网站：1-12 个域名，例如 www.samsung.com'), 400)
   const id = await enqueueOnce(c.env, s.id, null, { kind: 'reality.probe', data: { hosts } })
-  if (id === null) return c.json(fail('busy', `${s.name} 正在探测别的网站：等它完成后再试`), 409)
+  if (id === null) {
+    // the same sites: that probe's answer is this one's too (a retry whose first reply was lost)
+    const cur = await c.env.DB.prepare(`SELECT id, payload_enc FROM tasks WHERE server_id = ? AND kind = 'reality.probe' AND status IN ('queued', 'running')`)
+      .bind(s.id).first<{ id: number; payload_enc: string }>()
+    const same = cur && await decrypt(c.env.TOKEN_KEY, cur.payload_enc)
+      .then((p) => JSON.stringify(JSON.parse(p).data?.hosts) === JSON.stringify(hosts), () => false)
+    return same ? c.json({ task_id: cur.id, already: true }, 202)
+      : c.json(fail('busy', `${s.name} 正在探测别的网站：等它完成后再试`), 409)
+  }
   return c.json({ task_id: id }, 202)
 })
 

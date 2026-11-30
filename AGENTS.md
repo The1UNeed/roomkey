@@ -61,6 +61,7 @@ A task goes on after the request returns, so the rules are stricter:
 
 - **Reading** (`GET`), copying, opening a dialog, and changing the theme or language are not actions.
 - **The panel's own update** is many requests, so `runPanelUpdate()` has its own lock and its own line in the list. The Worker runs one step at a time, whoever asks for it. After a reload, its progress is on the Settings page, and its button continues it.
+- **User lists for a server that is offline** are not listed, because one can wait there for as long as the server is off. One that a page saw on its way before the server went offline stays, as waiting.
 - **Diagnose** stays available while a report is on its way, because it also opens the report. The Worker still queues only one.
 
 ### Before you finish
