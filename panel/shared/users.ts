@@ -14,8 +14,25 @@ export const PERIOD_LABELS: Record<Period, string> = { daily: '每天', weekly: 
 
 /** roomkey protocols whose nodes take a user's credentials. SS2022, Snell, WireGuard and SOCKS stay single-key. */
 export const USER_PROTOCOLS = new Set(['reality', 'vision', 'xhttp', 'vless', 'vmess', 'trojan', 'hysteria2', 'anytls', 'tuic'])
-/** Per-user traffic is counted by Xray only (roomkey user usage): other cores' nodes are not metered per user. */
-export const isMetered = (engine: string) => engine === 'xray'
+/**
+ * The cores that count each user's traffic on a server, as its usage report
+ * says (servers.metered_cores, a JSON list): Xray always; sing-box with
+ * roomkey's own build; mihomo by sampling its connections (roomkey-agent 0.17+).
+ * A server that has not said yet counts on Xray only.
+ */
+export function meteredCores(raw: string | null | undefined): string[] {
+  if (raw) {
+    try {
+      const v = JSON.parse(raw) as unknown
+      if (Array.isArray(v)) return v.filter((c): c is string => c === 'xray' || c === 'sing-box' || c === 'mihomo')
+    } catch { /* unreadable: as if not said */ }
+  }
+  return ['xray']
+}
+/** Whether a node counts each user's traffic: its server counts on its core. */
+export const isMetered = (n: { engine: string; metered_cores?: string | null }) => meteredCores(n.metered_cores).includes(n.engine)
+/** mihomo's counts come from sampling its connections: close, but can be a little low. */
+export const isSampled = (n: { engine: string }) => n.engine === 'mihomo'
 
 export type UserRow = {
   id: number; name: string; note: string; uuid_enc: string; password_enc: string; enabled: number
@@ -162,10 +179,10 @@ export function canReach(access: Access[], node: { id: number; labels: string[] 
  * quota, or a term that starts at first use) and who may not use unmetered
  * nodes — counted per user.
  */
-export function userNodes<N extends { id: number; labels: string[]; core_protocol: string; engine: string }>(
+export function userNodes<N extends { id: number; labels: string[]; core_protocol: string; engine: string; metered_cores?: string | null }>(
   access: Access[], nodes: N[], opts: { needsMetering: boolean; unmetered: boolean }): N[] {
   return nodes.filter((n) => USER_PROTOCOLS.has(n.core_protocol) && canReach(access, n) &&
-    (isMetered(n.engine) || !opts.needsMetering || opts.unmetered))
+    (isMetered(n) || !opts.needsMetering || opts.unmetered))
 }
 
 /**

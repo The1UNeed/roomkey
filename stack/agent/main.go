@@ -48,7 +48,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.16.0"
+const agentVersion = "0.17.0"
 
 const (
 	commandTimeout  = 120 * time.Second // one roomkey command
@@ -1344,7 +1344,7 @@ func main() {
 		return
 	}
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: roomkey-agent join -panel URL -token JOIN_TOKEN | roomkey-agent run | roomkey-agent local-password < PASSWORD | roomkey-agent version")
+		fmt.Fprintln(os.Stderr, "usage: roomkey-agent join -panel URL -token JOIN_TOKEN | roomkey-agent run | roomkey-agent local-password < PASSWORD | roomkey-agent stats -core xray|sing-box -s ADDR -pattern P [-reset] | roomkey-agent mihomo-sample | roomkey-agent version")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -1383,7 +1383,12 @@ func main() {
 		a.loadEvents()
 		a.loadJournal()
 		go a.serveLocal(ctx)
+		// mihomo's per-user traffic (usage.go): idle where mihomo has no controller
+		sampled := make(chan struct{})
+		go func() { newSampler(defaultDir).run(ctx); close(sampled) }()
 		a.loop(ctx)
+		stop()
+		<-sampled // its last totals are written before the agent goes
 	case "local-password":
 		// the local page's password, read from stdin (never from argv: ps shows that)
 		fs := flag.NewFlagSet("local-password", flag.ExitOnError)
@@ -1403,6 +1408,15 @@ func main() {
 			log.Fatalf("roomkey-agent: %v", err)
 		}
 		fmt.Println("local page password saved; restart roomkey-agent to use it")
+	case "stats":
+		// a core's per-user counters, as `xray api statsquery` prints them (lib/users.sh)
+		if err := statsCommand(ctx, os.Args[2:]); err != nil {
+			log.Fatalf("roomkey-agent stats: %v", err)
+		}
+	case "mihomo-sample":
+		if err := sampleCommand(ctx, os.Args[2:]); err != nil {
+			log.Fatalf("roomkey-agent mihomo-sample: %v", err)
+		}
 	default:
 		log.Fatalf("roomkey-agent: unknown command %q", os.Args[1])
 	}

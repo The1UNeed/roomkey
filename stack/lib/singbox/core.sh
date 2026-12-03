@@ -13,6 +13,13 @@ SB_CFG="$SB_CFG_DIR/config.json"
 SB_SERVICE="/etc/systemd/system/sing-box.service"
 SB_STORE_DIR="$CFG_DIR/singbox"        # 各协议节点存储（唯一事实源）
 SB_RELEASES="https://github.com/SagerNet/sing-box/releases"
+# roomkey's own build of sing-box: the official tag, built with the V2Ray stats
+# API (with_v2ray_api), which the official builds leave out. Only with it can a
+# server count each user's traffic on sing-box nodes (lib/users.sh). Built and
+# published by .github/workflows/singbox-release.yml as the release
+# sing-box-v$SB_RK_VERSION; RK_SB_RELEASES points elsewhere (a fork, a test).
+SB_RK_VERSION="1.14.7"
+SB_RK_RELEASES="${RK_SB_RELEASES:-https://github.com/The1UNeed/roomkey/releases/download/sing-box-v${SB_RK_VERSION}}"
 
 # ── Release channel ───────────────────────────────────────────────────────────
 # 稳定版 = /releases/latest；预览版 = /releases 里最新的 prerelease。
@@ -68,6 +75,78 @@ _sb_warn_feature_downgrade() {
     ask_yn "$(t sb.downgrade.ask)" N
 }
 
+# roomkey's build for <arch> into <dir>, checked against its release's
+# SHA256SUMS and against what it says it is; prints the binary's path. Any
+# failure returns 1 with the reason on stderr, and nothing is installed.
+_sb_fetch_rk_build() {   # <amd64|arm64|armv7> <dir>
+    local arch="$1" dir="$2" tarball want have bin
+    tarball="sing-box-${SB_RK_VERSION}-linux-${arch}.tar.gz"
+    curl "${RK_DL[@]}" -fsSL -o "$dir/$tarball" "$SB_RK_RELEASES/$tarball" 2>/dev/null \
+        || { echo "$SB_RK_RELEASES/$tarball: not found" >&2; return 1; }
+    curl "${RK_DL[@]}" -fsSL -o "$dir/SHA256SUMS" "$SB_RK_RELEASES/SHA256SUMS" 2>/dev/null \
+        || { echo "$SB_RK_RELEASES/SHA256SUMS: not found" >&2; return 1; }
+    want=$(awk -v f="$tarball" '$2 == f || $2 == "*" f { print $1; exit }' "$dir/SHA256SUMS")
+    have=$(sha256sum "$dir/$tarball" | cut -d' ' -f1)
+    [[ -n "$want" && "$want" == "$have" ]] || { echo "$tarball: checksum mismatch" >&2; return 1; }
+    mkdir -p "$dir/rk" && tar -xzf "$dir/$tarball" -C "$dir/rk" || { echo "$tarball: cannot extract" >&2; return 1; }
+    bin=$(find "$dir/rk" -type f -name sing-box | head -1)
+    local v=""
+    [[ -n "$bin" ]] && chmod 755 "$bin" && v=$("$bin" version 2>/dev/null)
+    [[ "$v" == *with_v2ray_api* ]] || { echo "$tarball: not a sing-box with the stats API" >&2; return 1; }
+    printf '%s' "$bin"
+}
+
+_sb_arch() {
+    case "$(get_arch)" in
+        amd64) printf 'amd64' ;;
+        arm64) printf 'arm64' ;;
+        arm32) printf 'armv7' ;;
+        *) return 1 ;;
+    esac
+}
+
+# Whether the installed sing-box can count each user's traffic.
+sb_counts_users() {
+    [[ -x "$SB_BIN" ]] || return 1
+    local v; v=$("$SB_BIN" version 2>/dev/null) || true
+    [[ "$v" == *with_v2ray_api* ]]
+}
+
+# An installed official sing-box is replaced with roomkey's build, so its users'
+# traffic is counted (roomkey agent upgrade runs this after every update). Never
+# a downgrade, and never a build that refuses this server's config: then the
+# installed one stays, and only the counting is missing.
+sb_use_rk_build() {
+    [[ -x "$SB_BIN" && -f "$SB_CFG" ]] || return 0
+    sb_counts_users && return 0
+    local cur arch tmp bin
+    cur=$(_sb_installed_version)
+    if [[ -n "$cur" ]] && ! _sb_version_ge "$SB_RK_VERSION" "$cur"; then
+        log_warn "$(t sb.rk_switch_newer "$cur" "$SB_RK_VERSION")"; return 0
+    fi
+    arch=$(_sb_arch) || return 0
+    tmp=$(mktemp -d) || return 1
+    log_step "$(t sb.rk_switch "${cur:-?}" "$SB_RK_VERSION")"
+    if ! bin=$(_sb_fetch_rk_build "$arch" "$tmp" 2>"$tmp/why"); then
+        log_warn "$(t sb.rk_build_unavailable "$(head -1 "$tmp/why")")"; rm -rf "$tmp"; return 0
+    fi
+    if ! "$bin" check -c "$SB_CFG" >/dev/null 2>&1; then
+        log_warn "$(t sb.rk_switch_refused "$SB_RK_VERSION" "${cur:-?}")"; rm -rf "$tmp"; return 0
+    fi
+    # the old binary stays aside until the new one runs the config (the
+    # restart also adds the stats API to it: lib/users.sh)
+    cp -a "$SB_BIN" "$tmp/sing-box.old"
+    install -m 755 "$bin" "$SB_BIN"
+    if sb_test_restart >/dev/null 2>&1; then
+        log_ok "$(t sb.rk_switch_done "$SB_RK_VERSION")"; rm -rf "$tmp"; return 0
+    fi
+    install -m 755 "$tmp/sing-box.old" "$SB_BIN"
+    sb_test_restart >/dev/null 2>&1 || svc_restart sing-box >/dev/null 2>&1 || true
+    log_warn "$(t sb.rk_switch_refused "$SB_RK_VERSION" "${cur:-?}")"
+    rm -rf "$tmp"
+    return 0
+}
+
 # ── Install ───────────────────────────────────────────────────────────────────
 sb_install() {
     ensure_pkg_deps curl tar jq
@@ -92,28 +171,42 @@ sb_install() {
     _sb_warn_feature_downgrade "$tag" || return 0
 
     local ver="${tag#v}"
-    # Alpine 是 musl：普通 linux 包是 glibc 动态链接的，在那里根本 exec 不了，
-    # 必须下 -musl 包。个别没有 -musl 资产的 release 再退回普通包。
-    local libc_suffix=""
-    is_musl && libc_suffix="-musl"
-    local tarball="sing-box-${ver}-linux-${sb_arch}${libc_suffix}.tar.gz"
-    local url="${SB_RELEASES}/download/${tag}/${tarball}"
     local tmp_dir; tmp_dir=$(mktemp -d)
+    # the stable channel installs roomkey's build (it counts each user's
+    # traffic); the official one only when that cannot be had
+    local bin_src=""
+    if [[ "$channel" == stable && -z "${RK_SB_TAG:-}" ]]; then
+        log_step "$(t sb.rk_build "$SB_RK_VERSION")"
+        if bin_src=$(_sb_fetch_rk_build "$sb_arch" "$tmp_dir" 2>"$tmp_dir/why"); then
+            tag="v$SB_RK_VERSION"
+        else
+            log_warn "$(t sb.rk_build_unavailable "$(head -1 "$tmp_dir/why")")"
+            bin_src=""; rm -rf "$tmp_dir/rk"   # never picked up as the official one below
+        fi
+    fi
+    if [[ -z "$bin_src" ]]; then
+        # Alpine 是 musl：普通 linux 包是 glibc 动态链接的，在那里根本 exec 不了，
+        # 必须下 -musl 包。个别没有 -musl 资产的 release 再退回普通包。
+        local libc_suffix=""
+        is_musl && libc_suffix="-musl"
+        local tarball="sing-box-${ver}-linux-${sb_arch}${libc_suffix}.tar.gz"
+        local url="${SB_RELEASES}/download/${tag}/${tarball}"
 
-    log_step "$(t sb.downloading "$tag" "$sb_arch")"
-    curl "${RK_DL[@]}" -fsSL -o "$tmp_dir/$tarball" "$url" || {
-        [[ -n "$libc_suffix" ]] || { rm -rf "$tmp_dir"; die "$(t sb.download_fail "$url")"; }
-        tarball="sing-box-${ver}-linux-${sb_arch}.tar.gz"
-        url="${SB_RELEASES}/download/${tag}/${tarball}"
-        curl "${RK_DL[@]}" -fsSL -o "$tmp_dir/$tarball" "$url" \
-            || { rm -rf "$tmp_dir"; die "$(t sb.download_fail "$url")"; }
-    }
+        log_step "$(t sb.downloading "$tag" "$sb_arch")"
+        curl "${RK_DL[@]}" -fsSL -o "$tmp_dir/$tarball" "$url" || {
+            [[ -n "$libc_suffix" ]] || { rm -rf "$tmp_dir"; die "$(t sb.download_fail "$url")"; }
+            tarball="sing-box-${ver}-linux-${sb_arch}.tar.gz"
+            url="${SB_RELEASES}/download/${tag}/${tarball}"
+            curl "${RK_DL[@]}" -fsSL -o "$tmp_dir/$tarball" "$url" \
+                || { rm -rf "$tmp_dir"; die "$(t sb.download_fail "$url")"; }
+        }
 
-    tar -xzf "$tmp_dir/$tarball" -C "$tmp_dir" \
-        || { rm -rf "$tmp_dir"; die "$(t sb.extract_fail)"; }
+        tar -xzf "$tmp_dir/$tarball" -C "$tmp_dir" \
+            || { rm -rf "$tmp_dir"; die "$(t sb.extract_fail)"; }
 
-    local bin_src; bin_src=$(find "$tmp_dir" -type f -name sing-box | head -1)
-    [[ -n "$bin_src" ]] || { rm -rf "$tmp_dir"; die "$(t sb.extract_fail)"; }
+        bin_src=$(find "$tmp_dir" -type f -name sing-box | head -1)
+        [[ -n "$bin_src" ]] || { rm -rf "$tmp_dir"; die "$(t sb.extract_fail)"; }
+    fi
     install -m 755 "$bin_src" "$SB_BIN"
     rm -rf "$tmp_dir"
 
@@ -123,6 +216,14 @@ sb_install() {
     chmod 700 "$SB_CFG_DIR" 2>/dev/null || true
     mkdir -p "$SB_STORE_DIR"
 
+    # roomkey's stats API (lib/users.sh) is refused by an official build: take
+    # it out first, so the check below does not replace the nodes with it
+    if [[ -f "$SB_CFG" ]] && ! sb_counts_users \
+        && jq -e '.experimental.v2ray_api.listen == "127.0.0.1:10087"' "$SB_CFG" &>/dev/null; then
+        local plain
+        plain=$(jq 'del(.experimental.v2ray_api) | if .experimental == {} then del(.experimental) else . end' "$SB_CFG") \
+            && printf '%s\n' "$plain" > "$SB_CFG"
+    fi
     if [[ -f "$SB_CFG" ]]; then
         if ! "$SB_BIN" check -c "$SB_CFG" &>/dev/null; then
             local backup_cfg

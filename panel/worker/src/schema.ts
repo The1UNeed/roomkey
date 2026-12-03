@@ -23,6 +23,7 @@ import m0017 from '../../migrations/0017_user_sync.sql'
 import m0018 from '../../migrations/0018_owned_no_relays.sql'
 import m0019 from '../../migrations/0019_update_tried.sql'
 import m0020 from '../../migrations/0020_rename.sql'
+import m0021 from '../../migrations/0021_metered_cores.sql'
 
 const MIGRATIONS: [name: string, sql: string][] = [
   ['0001_init.sql', m0001],
@@ -45,6 +46,7 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0018_owned_no_relays.sql', m0018],
   ['0019_update_tried.sql', m0019],
   ['0020_rename.sql', m0020],
+  ['0021_metered_cores.sql', m0021],
 ]
 
 /** The database is upstream psm-panel's: roomkey refuses to run on it (see migrate). */

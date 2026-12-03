@@ -5,7 +5,7 @@
 // on that server only).
 import { computed, reactive, ref, watch } from 'vue'
 import { api, beijingDate, errorText, GB, type PanelNode, type PanelUser, type Server, type UserAccess } from '../api'
-import { userNodes } from '@shared/users'
+import { isMetered, userNodes } from '@shared/users'
 import { isRunning, runAction } from '../tasks'
 import { toast } from '../ui'
 import { t } from '../i18n'
@@ -60,11 +60,13 @@ const accessList = computed<UserAccess[]>(() => form.access === 'all' ? [{ kind:
     : form.nodeIds.map((id) => ({ kind: 'node' as const, value: String(id) })))
 const hasQuota = computed(() => Number(form.quota) > 0 || (showServers.value && Object.values(form.perServer).some((v) => Number(v) > 0)))
 const metered = computed(() => hasQuota.value || (form.expiry === 'first' && !u?.first_used_at))
-// only nodes running on their servers count (not ones failed or on their way)
-const running = computed(() => props.nodes.filter((n) => n.status === 'applied'))
+// only nodes running on their servers count (not ones failed or on their way),
+// each with the cores its server counts users on
+const coresOf = (id: number) => props.servers.find((s) => s.id === id)?.metered_cores ?? null
+const running = computed(() => props.nodes.filter((n) => n.status === 'applied').map((n) => ({ ...n, metered_cores: coresOf(n.server_id) })))
 const usable = computed(() => userNodes(accessList.value, running.value, { needsMetering: metered.value, unmetered: form.unmetered }))
 const unmeteredCount = computed(() => userNodes(accessList.value, running.value, { needsMetering: false, unmetered: true })
-  .filter((n) => n.engine !== 'xray').length)
+  .filter((n) => !isMetered(n)).length)
 const periodMoved = computed(() => !!u && (form.period !== u.reset_period || Number(form.resetDay) !== u.reset_day))
 
 function addLabel(l = form.labelDraft.trim()) {
@@ -207,7 +209,7 @@ async function save() {
       </div>
       <label v-if="metered && unmeteredCount" class="check" style="margin-bottom: 14px">
         <input v-model="form.unmetered" type="checkbox" data-test="user-unmetered">
-        {{ t('也给 {n} 个不按用户计量的节点（sing-box / mihomo 运行的，比如 AnyTLS）', { n: unmeteredCount }) }}
+        {{ t('也给 {n} 个不按用户计量的节点（所在服务器还数不了每个人的流量：升级 roomkey-agent 后就能）', { n: unmeteredCount }) }}
       </label>
 
       <div class="section-title">{{ t('其他') }}</div>
