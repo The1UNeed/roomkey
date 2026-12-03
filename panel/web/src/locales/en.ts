@@ -138,7 +138,6 @@ export const EN: Record<string, string> = {
   "台设备在线，不限": "devices online, no limit",
   "最近 30 天": "Last 30 days",
   "共 {v}": "{v} in all",
-  "只有 Xray 运行的节点按用户计量；sing-box、mihomo 节点上的流量不会记在这里。": "Only nodes run by Xray count traffic per person; traffic on sing-box and mihomo nodes is not counted here.",
   "各服务器": "By server",
   "这台服务器的本机页面暂停了这个用户": "This server’s local page paused this user",
   "本机暂停": "Paused here",
@@ -208,7 +207,6 @@ export const EN: Record<string, string> = {
   "选择节点标签，或输入后回车": "Pick a node label, or type one and press Enter",
   "还没有节点。": "No nodes yet.",
   "符合分配条件的运行中节点：{n} 个。Shadowsocks、Snell、WireGuard 只有一套密钥，不分给用户；服务器接受这个用户后（几秒）节点才出现在订阅里。": "Running nodes that match: {n}. Shadowsocks, Snell and WireGuard have a single key and are not given to users; nodes appear in the subscription once the server takes the user (a few seconds).",
-  "也给 {n} 个不按用户计量的节点（sing-box / mihomo 运行的，比如 AnyTLS）": "Also give the {n} nodes that cannot count per person (run by sing-box / mihomo, such as AnyTLS)",
   "同时在线设备（IP）": "Devices at once (IPs)",
   "超出时暂停 15 分钟。只统计 Xray 节点；挂在共享 443 上的节点看不到真实 IP，不计入。暂停和恢复都会重启这个用户所在服务器的内核，其他人的连接会断一下：多数朋友留空（不限）即可。": "Over the limit pauses them for 15 minutes. Only Xray nodes count; nodes on the shared 443 cannot see real IPs and do not count. Pausing and resuming restart the cores on their servers, which drops everyone’s connections for a moment: for most friends leave it empty (no limit).",
   "保存后，这个用户能用的服务器会收到新名单并重启内核（几秒），那几台上正在用的连接会断一下再自动连回。": "Once saved, the servers this user can use get the new list and restart their cores (a few seconds); connections there drop for a moment and reconnect.",
@@ -750,4 +748,7 @@ export const EN: Record<string, string> = {
   "设置节点 {node} 的流量限额": "Set the traffic limit of node {node}",
   "刷新 {server} 的流量": "Refresh traffic from {server}",
   "下发用户到 {server}": "Send users to {server}",
+  "也给 {n} 个不按用户计量的节点（所在服务器还数不了每个人的流量：升级 roomkey-agent 后就能）": "Also give the {n} nodes that don’t count per user (their servers can’t count each person’s traffic yet; upgrading roomkey-agent fixes that)",
+  "{n} 个节点所在的服务器还数不了每个人的流量，那些节点上的流量不会记在这里：在「服务器」页升级 roomkey-agent。": "The servers of {n} of their nodes can’t count each person’s traffic yet, so traffic on those nodes isn’t shown here. Upgrade roomkey-agent on the Servers page.",
+  "mihomo 节点的流量按连接抽样统计，可能比实际略少。": "Traffic on mihomo nodes is counted by sampling connections, so it may read slightly low.",
 }

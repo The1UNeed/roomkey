@@ -260,6 +260,30 @@ await took(usLate)
 await sync({ results: [{ task_id: us5.id, ok: true, output: { status: 'imported', revision: us5.data.revision, applied: true, ok: true, conflicts: [] } }] })
 const cs = (await admin('GET', `/api/users/${carol.data.id}`)).data.servers
 ok(!cs.some((x) => x.synced), 'a result for an older revision, delivered late, does not bring back what the newer one removed', JSON.stringify(cs))
+
+// ── which cores count each user: a server whose sing-box counts per user (roomkey's build) ──
+{
+  const coresOf = async () => (await admin('GET', '/api/servers')).data.find((x) => x.id === srv.data.id)?.metered_cores
+  ok((await coresOf()) == null, 'a server that has not said which cores count: nothing stored (Xray only)')
+  await sync({ users: { metered: ['xray', 'sing-box', 'mihomo'], users: [] } })
+  ok((await coresOf()) === '["xray","sing-box","mihomo"]', 'the cores a server counts on are stored from its usage report', await coresOf())
+  const usC = await take('user.sync')
+  const aC = usC?.data.users.find((u) => u.name === 'alice')
+  ok(JSON.stringify(aC?.nodes) === '["xray/hk-reality","sing-box/hk-anytls"]', 'quota user: the sing-box node counts there now, so she gets it', JSON.stringify(aC?.nodes))
+  await took(usC)
+  const det = (await admin('GET', `/api/users/${alice.data.id}`)).data
+  ok(det.unmetered_nodes === 0 && det.sampled_nodes === 0, 'her sheet: no node left uncounted', JSON.stringify({ u: det.unmetered_nodes, s: det.sampled_nodes }))
+  await sync({ users: { metered: ['xray', 'sing-box', 'mihomo'], users: [] } })
+  ok(!(await take('user.sync')), 'the same cores again: no new list')
+  // back to an official sing-box: the node leaves the quota user again
+  await sync({ users: { metered: ['xray', 'bogus'], users: [] } })
+  ok((await coresOf()) === '["xray"]', 'unknown cores are dropped', await coresOf())
+  const usX = await take('user.sync')
+  ok(JSON.stringify(usX?.data.users.find((u) => u.name === 'alice')?.nodes) === '["xray/hk-reality"]', 'sing-box no longer counting: the quota user loses that node')
+  await took(usX)
+  const bobDet = (await admin('GET', `/api/users/${(await users()).bob.id}`)).data
+  ok(bobDet.unmetered_nodes === 1, 'a user without a quota keeps the node, and their sheet says it is not counted', JSON.stringify(bobDet.unmetered_nodes))
+}
 await admin('PATCH', `/api/users/${carol.data.id}`, { access: [{ kind: 'label', value: 'hk' }] })
 await took(await take('user.sync'))
 
@@ -641,18 +665,18 @@ await sync({ results: [{ task_id: updAgain.id, ok: true, output: { from: '0.14.0
 // its first sync is told to slow down: the version it brought still counts
 d1(`UPDATE servers SET sync_count = 500, sync_window = datetime('now') WHERE id = ${srv.data.id}`)
 const slowed = await fetch(PUBLIC + '/api/agent/sync', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${agentToken}` },
-  body: JSON.stringify({ agent_version: '0.16.0', hostname: 'hk1', stack_version: '2026-11-25 half', results: [] }) })
+  body: JSON.stringify({ agent_version: '0.17.0', hostname: 'hk1', stack_version: '2026-11-25 half', results: [] }) })
 ok(slowed.status === 429, 'the new roomkey-agent\'s first sync is told to slow down', slowed.status)
 d1(`UPDATE servers SET sync_count = 0, sync_window = NULL WHERE id = ${srv.data.id}`)
-await sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half' })
+await sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half' })
 ok((await taskOf(updAgain.id)).status === 'done', 'the new roomkey-agent checks in: done')
 const many = [...Array.from({ length: 150 }, (_, i) => 900001 + i), updAgain.id]
 ok((await admin('GET', `/api/tasks?follow=${many.join(',')}`)).data.some((x) => x.id === updAgain.id), 'a page may follow any number of tasks')
 ok(!(await admin('GET', '/api/tasks')).data.some((x) => x.kind === 'agent.update'), 'an update that ended is listed only for a page that follows it')
 ok(!('already' in (await upgradeHk1()).data), 'and the server can be updated again')
-await sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half' })
+await sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half' })
 const updSame = inbox.findLast((t) => t.kind === 'agent.update')
-await sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half', results: [{ task_id: updSame.id, ok: true, output: { from: '0.16.0' } }] })
+await sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half', results: [{ task_id: updSame.id, ok: true, output: { from: '0.17.0' } }] })
 backdate(updSame.id, 4)
 inst = await taskOf(updSame.id)
 ok(inst.status === 'done' && inst.error === 'unchanged', 'nothing to install: it ends by itself, as unchanged', JSON.stringify(inst))
@@ -669,9 +693,9 @@ ok(edits.filter((x) => x.status === 200).length === 1 && edits.filter((x) => x.s
   'four changes to a node at once: one goes out, the others are refused', JSON.stringify(edits.map((x) => x.status)))
 ok((await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'node.update' && x.node_id === onHk.id).length === 1, '…and the server gets one')
 const changeT = await take('node.update')
-await sync({ agent_version: '0.16.0', results: [{ task_id: changeT.id, ok: true }] })
+await sync({ agent_version: '0.17.0', results: [{ task_id: changeT.id, ok: true }] })
 // a user list the server answered but did not take is not shown as done
-const syncUp = (extra = {}) => sync({ agent_version: '0.16.0', stack_version: '2026-11-25 half', ...extra })
+const syncUp = (extra = {}) => sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half', ...extra })
 await syncUp()
 const aliceId = (await users()).alice.id
 await admin('POST', `/api/users/${aliceId}/reset-credentials`)

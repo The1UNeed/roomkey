@@ -137,7 +137,8 @@ defineExpose({ reload: load })
       <section class="sheet-section">
         <div class="block-head" style="margin-bottom: 6px"><h3 style="margin: 0">{{ t('最近 30 天') }}</h3><span class="muted small">{{ t('共 {v}', { v: formatBytes(thirty) }) }}</span></div>
         <StackedBars :days="days" :series="daily" :height="170" :since="u.period_start" test="user-daily" />
-        <p v-if="!u.servers.length || u.unmetered" class="help">{{ t('只有 Xray 运行的节点按用户计量；sing-box、mihomo 节点上的流量不会记在这里。') }}</p>
+        <p v-if="u.unmetered_nodes" class="help" data-test="user-unmetered-note">{{ t('{n} 个节点所在的服务器还数不了每个人的流量，那些节点上的流量不会记在这里：在「服务器」页升级 roomkey-agent。', { n: u.unmetered_nodes }) }}</p>
+        <p v-if="u.sampled_nodes" class="help" data-test="user-sampled-note">{{ t('mihomo 节点的流量按连接抽样统计，可能比实际略少。') }}</p>
       </section>
 
       <section v-if="u.servers.length" class="sheet-section">

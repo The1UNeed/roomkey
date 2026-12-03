@@ -1,0 +1,50 @@
+name: sing-box release
+
+# roomkey's own sing-box: the official release, built with the V2Ray stats API
+# that the official builds leave out, so servers can count each user's traffic
+# on sing-box nodes. Run it for the version in SB_RK_VERSION
+# (stack/lib/singbox/core.sh) whenever that changes: Actions → sing-box release
+# → Run workflow. It publishes the release sing-box-vX.Y.Z (linux amd64 /
+# arm64 / armv7, with SHA256SUMS), which servers install from.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "sing-box version, e.g. 1.14.7 (empty: SB_RK_VERSION)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: version
+        id: v
+        run: |
+          v="${{ inputs.version }}"
+          [ -n "$v" ] || v=$(sed -n 's/^SB_RK_VERSION="\(.*\)"/\1/p' stack/lib/singbox/core.sh)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "sing-box-v$v" >/dev/null 2>&1; then echo "sing-box-v$v is out already"; exit 1; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: build
+        run: bash stack/scripts/build-sing-box.sh "${{ steps.v.outputs.version }}" dist
+      - name: the build counts users
+        run: |
+          tar -xzf dist/sing-box-${{ steps.v.outputs.version }}-linux-amd64.tar.gz -C /tmp
+          /tmp/sing-box-${{ steps.v.outputs.version }}-linux-amd64/sing-box version | tee /dev/stderr | grep -q with_v2ray_api
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.v.outputs.version }}"
+          gh release create "sing-box-v$v" dist/* --target "$GITHUB_SHA" --latest=false --title "sing-box $v for roomkey" \
+            --notes "sing-box $v (SagerNet/sing-box tag v$v) built with with_v2ray_api, so roomkey servers can count each user's traffic on sing-box nodes. linux amd64, arm64, armv7 (static), with SHA256SUMS. Built by .github/workflows/singbox-release.yml."

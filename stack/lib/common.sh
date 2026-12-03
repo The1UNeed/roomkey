@@ -999,8 +999,8 @@ rk_users_merge() {
     fi
     if [[ -f "$LIB_DIR/users.sh" ]]; then
         declare -F rk_users_inject >/dev/null || source "$LIB_DIR/users.sh"
-        # Xray's per-user counters reset with the restart: banked first (best effort)
-        [[ "$core" == xray ]] && { rk_users_checkpoint_quiet || true; }
+        # Xray's and sing-box's per-user counters reset with the restart: banked first (best effort)
+        [[ "$core" == xray || "$core" == sing-box ]] && { rk_users_checkpoint_quiet || true; }
         rk_users_inject "$core" || { log_error "the accounts could not be merged into ${core}'s config"; return 1; }
     fi
     rk_abuse_rules "$core" || { log_error "the abuse rules could not be added to ${core}'s config"; return 1; }

@@ -34,6 +34,8 @@ export type Server = {
   agent_latest?: string
   note: string; last_seen: string | null; created_at: string; status_at: string | null
   node_count: number; traffic_used: number
+  /** the cores that count each user's traffic there (JSON list; null: not said yet, Xray only) */
+  metered_cores?: string | null
   /** where the agent last synced from, and that network (Cloudflare's view) */
   last_ip: string | null; asn: number | null; country: string | null
   /** roomkey: the host name kept on the server's IPv4 address, and why users did not reach it */
@@ -139,6 +141,8 @@ export type PanelUser = {
   /** synced: that server has this user's current credentials (its nodes are in the subscription) */
   servers: { server_id: number; name: string; quota_bytes: number | null; used_bytes: number; nodes: number; synced: boolean; paused_here: boolean }[]
   online: number
+  /** of the nodes they get: how many do not count their traffic, and how many count it by sampling (mihomo) */
+  unmetered_nodes: number; sampled_nodes: number
   /** the detail only */
   subscription?: string
   daily?: { day: string; bytes: number }[]

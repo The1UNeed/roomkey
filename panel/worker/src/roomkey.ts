@@ -26,7 +26,7 @@ import type { Env } from './index'
 import { decrypt, encrypt } from './crypto'
 import { buildSubscription, pickFormat, type SubNode } from './subscription'
 import {
-  activeOn, localCode, localToSql, localYmd, needsMetering, normEpoch, PERIODS, periodEnd, periodId, periodStart, proxyFor, linkFor, sqlTime, STATE_LABELS,
+  activeOn, isMetered, isSampled, localCode, localToSql, localYmd, meteredCores, needsMetering, normEpoch, PERIODS, periodEnd, periodId, periodStart, proxyFor, linkFor, sqlTime, STATE_LABELS,
   USER_NAME_RE, userinfoHeader, userNodes, userState, validCredentials,
   type Access, type UserRow, type UserServerRow, type UserState,
 } from '../../shared/users'
@@ -70,7 +70,7 @@ type ServerLite = {
   users_rev: number; users_acked_rev: number; users_error: string | null; users_retry_at: string | null
   users_failed_hash: string | null; hostname: string | null; last_ip: string | null; dns_name: string | null
 }
-type NodeLite = { id: number; server_id: number; name: string; labels: string; core_protocol: string; engine: string; status: string }
+type NodeLite = { id: number; server_id: number; name: string; labels: string; core_protocol: string; engine: string; status: string; metered_cores?: string | null }
 
 const json = (v: unknown) => JSON.stringify(v)
 const nowSql = () => new Date().toISOString().replace('T', ' ').slice(0, 19)
@@ -102,7 +102,9 @@ const serverQuotas = (userId: number, perServer: Map<string, UserServerRow>) =>
 
 async function liveNodes(env: Env): Promise<(NodeLite & { labelList: string[] })[]> {
   const { results } = await env.DB.prepare(
-    `SELECT id, server_id, name, labels, core_protocol, engine, status FROM nodes WHERE engine != 'standalone' AND status IN ('applied', 'queued') AND owned = 1`)
+    `SELECT n.id, n.server_id, n.name, n.labels, n.core_protocol, n.engine, n.status, s.metered_cores
+       FROM nodes n JOIN servers s ON s.id = n.server_id
+      WHERE n.engine != 'standalone' AND n.status IN ('applied', 'queued') AND n.owned = 1`)
     .all<NodeLite>()
   return results.map((n) => ({ ...n, labelList: JSON.parse(n.labels) as string[] }))
 }
@@ -310,7 +312,15 @@ export async function onSync(env: Env, deps: Deps, server: ServerRowLite,
   body: { users?: unknown; online?: unknown; events?: unknown; users_rev?: unknown },
   ip: string | null, waitUntil: (p: Promise<unknown>) => void): Promise<{ eventsAcked: string[] }> {
   let changed = false
-  const usage = (body.users as { users?: unknown } | undefined)?.users
+  const report = body.users as { users?: unknown; metered?: unknown } | undefined
+  // the cores that count each user here: a change gives users with a quota
+  // (more, or fewer) of this server's nodes
+  if (Array.isArray(report?.metered)) {
+    const cores = JSON.stringify(meteredCores(JSON.stringify(report.metered)))
+    const r = await env.DB.prepare('UPDATE servers SET metered_cores = ? WHERE id = ? AND metered_cores IS NOT ?').bind(cores, server.id, cores).run()
+    if (r.meta.changes) changed = true
+  }
+  const usage = report?.users
   if (Array.isArray(usage)) changed = (await applyUsage(env, server.id, usage as UsageEntry[])) || changed
   const online = (body.online as { users?: unknown } | undefined)?.users
   if (Array.isArray(online)) changed = (await applyOnline(env, deps, server, online as OnlineEntry[])) || changed
@@ -670,7 +680,7 @@ export async function userSubscription(c: C, deps: Deps, token: string): Promise
   const perServer = await loadUserServers(env)
   const { results: rows } = await env.DB.prepare(
     `SELECT n.id, n.server_id, n.name, n.display_name, n.labels, n.core_protocol, n.engine, n.status, n.link_enc, n.outbound_enc, n.clash_enc,
-            s.name AS server, s.country, s.agent_version
+            s.name AS server, s.country, s.agent_version, s.metered_cores
        FROM nodes n JOIN servers s ON s.id = n.server_id
       WHERE n.status = 'applied' AND n.traffic_paused = 0 AND n.engine != 'standalone' ORDER BY s.id, n.id`)
     .all<NodeLite & { display_name: string; link_enc: string | null; outbound_enc: string | null; clash_enc: string | null; server: string; country: string | null; agent_version: string | null }>()
@@ -947,7 +957,8 @@ async function userViews(c: C, deps: Deps, users: UserRow[], detail = false) {
                       FROM user_servers us JOIN servers s ON s.id = us.server_id ORDER BY s.id`),
     env.DB.prepare(`SELECT o.user_id, s.name, o.ips FROM user_online o JOIN servers s ON s.id = o.server_id WHERE o.at >= datetime('now', ?)`)
       .bind(`-${DEVICE_WINDOW_MIN} minutes`),
-    env.DB.prepare(`SELECT id, server_id, name, labels, core_protocol, engine, status FROM nodes WHERE engine != 'standalone' AND status = 'applied'`),
+    env.DB.prepare(`SELECT n.id, n.server_id, n.name, n.labels, n.core_protocol, n.engine, n.status, s.metered_cores
+                      FROM nodes n JOIN servers s ON s.id = n.server_id WHERE n.engine != 'standalone' AND n.status = 'applied'`),
     env.DB.prepare('SELECT id, name FROM servers ORDER BY id'),
   ])
   const liveNodeList = (nodeRows.results as NodeLite[]).map((n) => ({ ...n, labels: JSON.parse(n.labels) as string[] }))
@@ -972,6 +983,12 @@ async function userViews(c: C, deps: Deps, users: UserRow[], detail = false) {
     const quotasOn = (per.get(u.id) ?? []).some((s) => !!s.quota_bytes)
     for (const n of userNodes((access.get(u.id) ?? []) as Access[], liveNodeList, { needsMetering: needsMetering(u, quotasOn), unmetered: !!u.unmetered }))
       wanted.set(n.server_id, [...(wanted.get(n.server_id) ?? []), n.name])
+    // of the nodes they get: those whose traffic is not counted, and those counted by sampling (mihomo)
+    let unmeteredNodes = 0, sampledNodes = 0
+    for (const n of userNodes((access.get(u.id) ?? []) as Access[], liveNodeList, { needsMetering: needsMetering(u, quotasOn), unmetered: !!u.unmetered })) {
+      if (!isMetered(n)) unmeteredNodes++
+      else if (isSampled(n)) sampledNodes++
+    }
     const ids = [...new Set([...wanted.keys(), ...[...rowsOf.values()].filter((s) => s.quota_bytes || s.used_bytes).map((s) => s.server_id)])].sort((a, b) => a - b)
     const servers = ids.map((sid) => {
       const s = rowsOf.get(sid)
@@ -987,7 +1004,7 @@ async function userViews(c: C, deps: Deps, users: UserRow[], detail = false) {
       reset_period: u.reset_period, reset_day: u.reset_day, period_start: u.period_start, period_end: periodEnd(u.period_start, u.reset_period),
       device_limit: u.device_limit, unmetered: !!u.unmetered, blocked_until: u.blocked_until, blocked_reason: u.blocked_reason,
       last_sub_at: u.last_sub_at, created_at: u.created_at, access: (access.get(u.id) ?? []).map(({ kind, value }) => ({ kind, value })),
-      servers, online: ips.length,
+      servers, online: ips.length, unmetered_nodes: unmeteredNodes, sampled_nodes: sampledNodes,
     }
     if (!detail) { out.push(base); continue }
     // the days are Beijing days, as they are recorded: the last 30 of them

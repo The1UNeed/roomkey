@@ -29,7 +29,7 @@ const CONFLICT = '服务器上已有同名节点（不是面板建的），没�
 // The roomkey-agent release this panel expects its servers to run: the 服务器 page
 // offers an upgrade to every joined server reporting anything else. Bump it
 // together with the agent-v… release the panel's install command installs.
-const AGENT_VERSION = '0.16.0'
+const AGENT_VERSION = '0.17.0'
 
 export type Env = {
   DB: D1Database
@@ -479,7 +479,7 @@ app.get('/api/servers', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT s.id, s.name, ${serverStatusSQL(c.env)} AS status, s.hostname, s.agent_version, s.stack_version, s.note,
             s.last_seen, s.created_at, s.status_at, s.leave_error, s.last_ip,
-            s.asn, s.country, s.dns_name, s.dns_ip, s.dns_error, s.users_error,
+            s.asn, s.country, s.dns_name, s.dns_ip, s.dns_error, s.users_error, s.metered_cores,
             (SELECT COUNT(*) FROM nodes n WHERE n.server_id = s.id) AS node_count,
             (SELECT COALESCE(SUM(n.traffic_used), 0) FROM nodes n WHERE n.server_id = s.id) AS traffic_used
        FROM servers s ORDER BY s.id`).all()

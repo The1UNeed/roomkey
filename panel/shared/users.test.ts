@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  activeOn, canReach, counterDelta, needsMetering, linkFor, localCode, periodEnd, periodId, periodStart, proxyFor, userinfoHeader, userNodes, userState,
+  activeOn, canReach, counterDelta, isMetered, isSampled, meteredCores, needsMetering, linkFor, localCode, periodEnd, periodId, periodStart, proxyFor, userinfoHeader, userNodes, userState,
 } from './users'
 
 const cred = { uuid: '11111111-2222-4333-8444-555555555555', password: 'userpass_123' }
@@ -79,6 +79,25 @@ describe('access', () => {
     expect(userNodes(all, nodes, { needsMetering: false, unmetered: false }).map((n) => n.id)).toEqual([1, 2, 4])
     expect(userNodes(all, nodes, { needsMetering: true, unmetered: false }).map((n) => n.id)).toEqual([1, 4])
     expect(userNodes(all, nodes, { needsMetering: true, unmetered: true }).map((n) => n.id)).toEqual([1, 2, 4])
+  })
+  it('a node counts per user when its server counts on its core (sing-box, mihomo once they say so)', () => {
+    const all = [{ kind: 'all' as const, value: '' }]
+    const counting = nodes.map((n) => ({ ...n, metered_cores: '["xray","sing-box","mihomo"]' }))
+    expect(userNodes(all, counting, { needsMetering: true, unmetered: false }).map((n) => n.id)).toEqual([1, 2, 4])
+    // a server with an official sing-box build: its sing-box nodes do not count
+    const official = nodes.map((n) => ({ ...n, metered_cores: '["xray","mihomo"]' }))
+    expect(userNodes(all, official, { needsMetering: true, unmetered: false }).map((n) => n.id)).toEqual([1, 4])
+    expect(isMetered({ engine: 'mihomo', metered_cores: '["xray","mihomo"]' })).toBe(true)
+    expect(isSampled({ engine: 'mihomo' })).toBe(true)
+    expect(isSampled({ engine: 'sing-box' })).toBe(false)
+  })
+  it('a server that has not said which cores count: Xray only', () => {
+    expect(meteredCores(null)).toEqual(['xray'])
+    expect(meteredCores('not json')).toEqual(['xray'])
+    expect(meteredCores('{"a":1}')).toEqual(['xray'])
+    expect(meteredCores('["sing-box","bogus",3]')).toEqual(['sing-box'])
+    expect(isMetered({ engine: 'sing-box' })).toBe(false)
+    expect(isMetered({ engine: 'xray', metered_cores: null })).toBe(true)
   })
   it('metering is needed for quotas and for a first-use term not yet started', () => {
     const u = { quota_total_bytes: null, first_use_days: null, first_used_at: null }

@@ -15,7 +15,7 @@
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-RK_AGENT_VERSION="0.16.0"
+RK_AGENT_VERSION="0.17.0"
 RK_AGENT_BIN="/usr/local/bin/roomkey-agent"
 RK_AGENT_CFG="/etc/roomkey/agent.json"
 RK_AGENT_SERVICE="roomkey-agent"
@@ -213,9 +213,15 @@ _agent_upgrade() {
 
     # every upgrade, whether or not roomkey-agent itself changes
     _agent_guard || return 1
+    # sing-box as roomkey's build, which counts each user's traffic (an
+    # official one stays when it is newer or refuses the config)
+    if [[ -x "$SINGBOX_BIN" ]]; then
+        ( source "$LIB_DIR/singbox/core.sh" && sb_use_rk_build ) || true
+    fi
     have=$("$RK_AGENT_BIN" version 2>/dev/null || true)
     if [[ "$have" == "$RK_AGENT_VERSION" ]]; then
         _agent_restart_same
+        _agent_counting_refresh
         return 0
     fi
     log_step "roomkey-agent ${have:-not installed} → ${RK_AGENT_VERSION}"
@@ -232,7 +238,14 @@ _agent_upgrade() {
         svc_log_tail "$RK_AGENT_SERVICE" 15 >&2
         return 1
     fi
+    _agent_counting_refresh
     log_ok "roomkey-agent ${RK_AGENT_VERSION} is running; the panel shows the new version at the next sync."
+}
+
+# With this roomkey-agent in place, sing-box and mihomo get the counting it can
+# do (lib/users.sh); best effort: a core that refuses keeps running as it was.
+_agent_counting_refresh() {
+    ( source "$LIB_DIR/users.sh" && users_counting_refresh ) >/dev/null 2>&1 || true
 }
 
 _agent_status_json() {

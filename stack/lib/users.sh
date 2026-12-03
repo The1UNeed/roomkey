@@ -53,10 +53,17 @@
 # owner's first entry is roomkey's. Disabled, expired and over-quota users are
 # left out.
 #
-# Xray counts traffic per user, so a quota counts a user's traffic through
-# Xray nodes, per calendar month; reaching it pauses the account everywhere.
-# sing-box and mihomo keep node-level quotas (roomkey traffic): neither exposes
-# per-user counters.
+# Each user's traffic is counted on all three cores, and a quota counts all of
+# it; reaching it pauses the account everywhere:
+# - Xray: its stats API (xray api statsquery), exact.
+# - sing-box: the same stats API, in roomkey's own sing-box build (the official
+#   builds leave it out: lib/singbox/core.sh), asked through roomkey-agent
+#   (`roomkey-agent stats`), exact. The official build counts nobody.
+# - mihomo: it has no counters. roomkey-agent samples its controller's
+#   connection list every second (each connection names its user) and keeps
+#   running totals in $USERS_MH_USAGE; a connection that opens and closes
+#   between two samples is missed, so mihomo's counts can be a little low.
+# The APIs listen on loopback only, and only while there are users.
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -65,6 +72,13 @@ USERS_FILE="$CFG_DIR/users.json"
 # directory, and a lock file inside would be a different file before and after
 USERS_LOCK_FILE="$(dirname "$CFG_DIR")/.roomkey-users.lock"
 USERS_PREFIX="rku-"
+# per-user counting on sing-box and mihomo (see the header)
+USERS_SB_API="127.0.0.1:10087"
+USERS_MH_API="127.0.0.1:10088"
+USERS_ETC="${RK_ETC_DIR:-/etc/roomkey}"          # roomkey-agent's directory
+USERS_MH_API_FILE="$USERS_ETC/mihomo-api.json"   # the controller, for the sampler
+USERS_MH_USAGE="$USERS_ETC/mihomo-usage.json"    # the sampler's totals
+USERS_AGENT_BIN="${RK_AGENT_BIN:-/usr/local/bin/roomkey-agent}"
 
 _users_err()  { printf 'roomkey user: %s\n' "$*" >&2; }
 _users_usage() {
@@ -247,7 +261,12 @@ _USERS_JQ_SB='
       elif .type == "tuic"  then .users += [$mine[] | {name: mark, uuid: .uuid, password: .password}]
       elif .type == "socks" then .users += [$mine[] | {username: mark, password: .password}]
       else .users += [$mine[] | {name: mark, password: .password}] end
-  else . end)'
+  else . end)
+| if $opts.stats and ($users | length) > 0 then
+    .experimental.v2ray_api = {listen: $opts.listen, stats: {enabled: true, users: [$users[] | mark]}}
+  elif (.experimental.v2ray_api.listen // "") == $opts.listen then
+    del(.experimental.v2ray_api) | if .experimental == {} then del(.experimental) else . end
+  else . end'
 
 _USERS_JQ_MH='
 .listeners |= map(
@@ -272,7 +291,55 @@ _USERS_JQ_MH='
           elif .type == "vmess" then .users += [$mine[] | {username: mark, uuid: .uuid, alterId: 0}]
           else .users += [$mine[] | {username: mark, password: .password}] end
       end
-  else . end)'
+  else . end)
+| if $opts.stats and ($users | length) > 0 then ."external-controller" = $opts.listen | .secret = $opts.secret
+  elif (."external-controller" // "") == $opts.listen then del(."external-controller", .secret)
+  else . end'
+
+# Whether roomkey-agent here can ask a stats API and sample mihomo (0.17+).
+_users_agent_counts() {
+    [[ -x "$USERS_AGENT_BIN" ]] || return 1
+    # its help names the flags (and exits non-zero: read, not piped, so
+    # pipefail cannot turn a yes into a no)
+    local help; help=$("$USERS_AGENT_BIN" stats -h 2>&1) || true
+    [[ "$help" == *-pattern* ]]
+}
+
+# Whether this sing-box can count each user (roomkey's build, with the stats API).
+_users_sb_build_counts() {
+    [[ -x "$SINGBOX_BIN" ]] || return 1
+    local v; v=$("$SINGBOX_BIN" version 2>/dev/null) || true
+    [[ "$v" == *with_v2ray_api* ]]
+}
+
+# The counting part of a core's config, as JSON for the merge: whether to
+# switch on its stats API or controller, where it listens, and mihomo's secret.
+# For mihomo it also writes (or, with nobody to count, removes) the file that
+# tells roomkey-agent's sampler where the controller is.
+_users_api_opts() {   # <core> <active users JSON>
+    local core="$1" n stats=false secret=""
+    n=$(jq 'length' <<<"$2") || return 1
+    case "$core" in
+        sing-box)
+            (( n > 0 )) && _users_sb_build_counts && _users_agent_counts && stats=true
+            jq -cn --argjson s "$stats" --arg l "$USERS_SB_API" '{stats: $s, listen: $l}' ;;
+        mihomo)
+            if (( n > 0 )) && _users_agent_counts && [[ -d "$USERS_ETC" ]]; then
+                stats=true
+                secret=$(jq -r '.secret // ""' "$USERS_MH_API_FILE" 2>/dev/null || true)
+                [[ "$secret" =~ ^[A-Za-z0-9]{32,64}$ ]] || secret=$(rand_str 40)
+                local tmp; tmp=$(mktemp "$USERS_ETC/.mihomo-api.XXXXXX") || return 1
+                chmod 600 "$tmp"
+                printf '%s' "$secret" | jq -Rsc --arg u "http://$USERS_MH_API" '{url: $u, secret: .}' > "$tmp" \
+                    && mv -f "$tmp" "$USERS_MH_API_FILE" || { rm -f "$tmp"; return 1; }
+            else
+                rm -f "$USERS_MH_API_FILE"
+            fi
+            # the secret on stdin, never in jq's arguments (ps shows those)
+            printf '%s' "$secret" | jq -Rsc --argjson s "$stats" --arg l "$USERS_MH_API" '{stats: $s, listen: $l, secret: .}' ;;
+        *) echo '{"stats": false}' ;;
+    esac
+}
 
 # rk_users_inject <xray|sing-box|mihomo>: puts the current accounts into that
 # core's config, in place. Called by the core's restart path before its check.
@@ -297,10 +364,12 @@ rk_users_inject() {
     users=$(jq -c --arg c "$core" 'map(.nodes |= map(if test("/") then (if startswith($c + "/") then ltrimstr($c + "/") else empty end) else . end))' <<<"$users") \
         || { _users_err "cannot read the accounts for $core"; return 1; }
     owners=$(_users_owner_map) || { _users_err "cannot read the node stores for $core"; return 1; }
+    local opts; opts=$(_users_api_opts "$core" "$users") || { _users_err "cannot set up the traffic counting for $core"; return 1; }
     tmp=$(mktemp) || return 1
-    # the accounts reach jq on stdin, never in its arguments (ps shows those)
-    if printf '%s\n%s\n' "$users" "$owners" \
-        | jq -n --slurpfile cfg "$cfg" "$_USERS_JQ_DEFS input as \$users | input as \$owners | \$cfg[0] | ($filter)" > "$tmp" 2>/dev/null \
+    # the accounts (and the controller's secret) reach jq on stdin, never in
+    # its arguments (ps shows those)
+    if printf '%s\n%s\n%s\n' "$users" "$owners" "$opts" \
+        | jq -n --slurpfile cfg "$cfg" "$_USERS_JQ_DEFS input as \$users | input as \$owners | input as \$opts | \$cfg[0] | ($filter)" > "$tmp" 2>/dev/null \
         && [[ -s "$tmp" ]]; then
         # unchanged: leave it; changed: replaced atomically (mode and owner
         # kept) — and a write that fails refuses the restart
@@ -369,6 +438,30 @@ users_apply() {
     return "$rc"
 }
 
+# After roomkey-agent or sing-box changed (roomkey agent upgrade): a core whose
+# config does not have the counting it should have now (or has it, and should
+# not) is restarted through its own path, which sets it. The others are left alone.
+users_counting_refresh() {
+    [[ -f "$USERS_FILE" ]] || return 0
+    _users_lock || return 0
+    local users core cfg want have rc=0
+    users=$(_users_active_json) || return 1
+    for core in sing-box mihomo; do
+        _users_core_installed "$core" || continue
+        case "$core" in
+            sing-box) cfg="$SINGBOX_CFG_DIR/config.json"; have=$(grep -qF "\"$USERS_SB_API\"" "$cfg" 2>/dev/null && echo true || echo false) ;;
+            mihomo)   cfg="$MIHOMO_CFG_DIR/config.yaml";  have=$(grep -qF "\"$USERS_MH_API\"" "$cfg" 2>/dev/null && echo true || echo false) ;;
+        esac
+        want=$(_users_api_opts "$core" "$users" | jq -r '.stats') || continue
+        [[ "$want" == "$have" ]] && continue
+        ( case "$core" in
+              sing-box) source "$LIB_DIR/singbox/core.sh"; sb_test_restart ;;
+              mihomo)   source "$LIB_DIR/mihomo/core.sh";  mh_test_restart ;;
+          esac ) >&2 || rc=1
+    done
+    return "$rc"
+}
+
 # ── Per-user links and subscriptions ──────────────────────────────────────────
 # Prints the share links of one user (their credentials, their nodes).
 _users_links() {   # <user JSON> <server>
@@ -430,26 +523,52 @@ users_check() {
     return 0
 }
 
-# Adds what Xray counted per user since the last time (and resets its
-# counters) to each user's period usage and lifetime counter. Before a
-# restart, a period switch or a removal, so the last sample is not lost. The
-# caller holds the lock.
+# Adds what each core counted per user since the last time to each user's
+# period usage and lifetime counter: Xray's and sing-box's counters (read and
+# reset), and what mihomo's sampler added to its running totals since the
+# last read (mihomo_seen). Before a restart, a period switch or a removal, so
+# the last sample is not lost. The caller holds the lock.
 _users_checkpoint() {
-    _users_core_installed xray || return 0
-    local q st
-    q=$( source "$LIB_DIR/traffic.sh" 2>/dev/null
-         "$XRAY_BIN" api statsquery -s "$XRAY_API_ADDR" -pattern "user>>>${USERS_PREFIX}" -reset 2>/dev/null ) || return 0
-    [[ -n "$q" ]] || return 0
-    st=$( { _users_load || return 1; printf '%s\n' "$q"; } | jq -cs --arg p "$USERS_PREFIX" '
-        .[0] as $st | ([.[1].stat[]? | {n: (.name | split(">>>")[1] | sub("@[^@]*$"; "")), v: ((.value // 0) | tonumber)}]) as $q
-        | $st | .users |= map(. as $u
+    local x='' sb='' mh=''
+    if _users_core_installed xray; then
+        x=$( source "$LIB_DIR/traffic.sh" 2>/dev/null
+             "$XRAY_BIN" api statsquery -s "$XRAY_API_ADDR" -pattern "user>>>${USERS_PREFIX}" -reset 2>/dev/null ) || x=''
+    fi
+    if _users_core_installed sing-box && grep -qF "\"$USERS_SB_API\"" "$SINGBOX_CFG_DIR/config.json" 2>/dev/null \
+        && _users_agent_counts; then
+        sb=$("$USERS_AGENT_BIN" stats -core sing-box -s "$USERS_SB_API" -pattern "user>>>${USERS_PREFIX}" -reset 2>/dev/null) || sb=''
+    fi
+    [[ -f "$USERS_MH_USAGE" ]] && mh=$(head -c 1048576 "$USERS_MH_USAGE" 2>/dev/null)
+    # an answer that is not what it should be counts as none (an empty one
+    # too: jq 1.6's -e passes on no input)
+    [[ -n "$x" ]]  && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$x"  || x='{}'
+    [[ -n "$sb" ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$sb" || sb='{}'
+    [[ -n "$mh" ]] && jq -e 'type == "object" and (.epoch | type) == "string" and (.users | type) == "object"' >/dev/null 2>&1 <<<"$mh" || mh='null'
+    [[ "$x$sb$mh" == '{}{}null' ]] && return 0
+    local st
+    st=$( { _users_load || return 1; printf '%s\n%s\n%s\n' "$x" "$sb" "$mh"; } | jq -cs --arg p "$USERS_PREFIX" '
+        .[0] as $st | .[3] as $mh
+        | ([(.[1].stat // [])[]?, (.[2].stat // [])[]?
+            | {n: (.name | split(">>>")[1] | sub("@[^@]*$"; "")), v: ((.value // 0) | tonumber)}]) as $q
+        # mihomo: the totals under the same epoch as last read count from
+        # there; a new epoch (the sampler started over) counts from zero
+        | (if $mh == null then {} elif ($st.mihomo_seen.epoch // "") == $mh.epoch then ($st.mihomo_seen.users // {}) else {} end) as $base
+        | $st
+        | .users |= map(. as $u
             | ([$q[] | select(.n == ($p + $u.name)) | .v] | add // 0) as $d
-            | .used_bytes = ((.used_bytes // 0) + $d)
-            | .counter_bytes = ((.counter_bytes // 0) + $d))' 2>/dev/null) || return 1
+            # by name, or a TUIC user by UUID (mihomo keys those by UUID)
+            | (if $mh == null then 0 else
+                 [$mh.users | to_entries[]
+                  | select(.key == ($p + $u.name) or (($u.uuid // "") != "" and .key == $u.uuid))
+                  | ((.value | tonumber? // 0) - (($base[.key] // 0) | tonumber? // 0)) | select(. > 0)] | add // 0
+               end) as $m
+            | .used_bytes = ((.used_bytes // 0) + $d + $m)
+            | .counter_bytes = ((.counter_bytes // 0) + $d + $m))
+        | if $mh == null then . else .mihomo_seen = {epoch: $mh.epoch, users: $mh.users} end' 2>/dev/null) || return 1
     _users_save "$st"
 }
 
-# Before any Xray restart (lib/common.sh rk_users_merge): bank the counters,
+# Before any Xray or sing-box restart (lib/common.sh rk_users_merge): bank the counters,
 # but never wait for the lock — a restart must not hang on a user command.
 rk_users_checkpoint_quiet() {
     [[ -f "$USERS_FILE" ]] || return 0
@@ -819,9 +938,23 @@ _users_cmd_usage() {
     else jq -r '.users[] | "\(.name)\t\(.state)\t\(.counter_bytes)"' <<<"$out"; fi
 }
 
+# The cores that count each user's traffic on this server, as a JSON list
+# (the panel only gives a user with a quota nodes on these). What this server
+# can count, not only what runs now: a core installed later counts too.
+_users_metered() {
+    local m='["xray"]'
+    if _users_agent_counts; then
+        # sing-box: installed as roomkey's build, or not installed yet (it
+        # would be); an official build already there counts nobody
+        if [[ ! -x "$SINGBOX_BIN" ]] || _users_sb_build_counts; then m=$(jq -c '. + ["sing-box"]' <<<"$m"); fi
+        m=$(jq -c '. + ["mihomo"]' <<<"$m")
+    fi
+    printf '%s' "$m"
+}
+
 # The usage report of the store on stdin.
 _users_usage_of() {
-    jq -c --argjson now "$(date +%s)" '{revision: (.revision // 0), users: [(.users // [])[] | {
+    jq -c --argjson now "$(date +%s)" --argjson metered "$(_users_metered)" '{revision: (.revision // 0), metered: $metered, users: [(.users // [])[] | {
         name, managed: (.managed == true), counter_bytes: (.counter_bytes // 0), counter_epoch: (.counter_epoch // null),
         used_bytes: (.used_bytes // 0), period: (.period // null), local_paused: (.local_paused == true),
         state: (if .enabled == false then "disabled" elif .local_paused == true then "paused_here"
