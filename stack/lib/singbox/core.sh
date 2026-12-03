@@ -240,6 +240,8 @@ sb_install() {
     svc_daemon_reload
     svc_enable sing-box
     svc_restart sing-box || svc_start sing-box
+    # the users' traffic: the stats API on for roomkey's build (off for an official one)
+    ( source "$LIB_DIR/users.sh" && users_counting_refresh ) >/dev/null 2>&1 || true
     log_ok "$(t sb.install_done "$tag")"
     _sb_post_install_wizard
 }
