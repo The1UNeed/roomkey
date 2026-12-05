@@ -169,6 +169,14 @@ let sub = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'S
 ok(/download=0; total=1073741824/.test(sub.headers.get('subscription-userinfo')), 'Subscription-Userinfo carries the quota')
 const prov = await fetch(`${PUBLIC}/sub/${aliceTok}?format=provider`).then((x) => x.text())
 ok(prov.includes(by1.alice.uuid) && !prov.includes(owner), "Clash Verge's provider: alice's UUID")
+{
+  // mihomo refuses a group that shares its name with a provider ("duplicate provider name")
+  const clash = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'clash-verge/v2.4.3' } }).then((x) => x.text())
+  const providers = [...(clash.split(/^proxy-providers:\n/m)[1] ?? '').matchAll(/^  (\S[^:]*):$/gm)].map((m) => m[1])
+  const groups = [...clash.matchAll(/^  - name: (.+)$/gm)].map((m) => m[1].trim())
+  ok(providers.length > 0 && groups.length > 0 && !providers.some((p) => groups.includes(p)),
+    'Clash profile: no proxy group shares its name with a proxy-provider', JSON.stringify({ providers, groups }))
+}
 const sb = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'SFI/1.12.0 (sing-box 1.12.0)' } }).then((x) => x.json())
 ok(JSON.stringify(sb).includes(by1.alice.uuid) && !JSON.stringify(sb).includes(owner), 'sing-box: alice’s UUID')
 const page = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone) Safari', Accept: 'text/html' } })
