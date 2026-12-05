@@ -300,8 +300,11 @@ log-level: info
 
 # the nodes come from the provider alone, so a node added or removed in the
 # panel reaches this profile by itself, within the hour
+# the provider is named roomkey-nodes, not roomkey: mihomo refuses a group that
+# lists proxies of its own and shares its name with a provider ("duplicate provider
+# name"), and then loads none of this profile
 proxy-providers:
-  roomkey:
+  roomkey-nodes:
     type: http
     url: {{provider_url}}
     interval: 3600
@@ -315,20 +318,20 @@ proxy-groups:
   - name: roomkey
     type: select
     proxies: [自动选择, DIRECT]
-    use: [roomkey]
+    use: [roomkey-nodes]
   - name: 自动选择
     type: url-test
     url: http://www.gstatic.com/generate_204
     interval: 300
-    use: [roomkey]
+    use: [roomkey-nodes]
   - name: AI
     type: select
     proxies: [roomkey, DIRECT]
-    use: [roomkey]
+    use: [roomkey-nodes]
   - name: 流媒体
     type: select
     proxies: [roomkey, DIRECT]
-    use: [roomkey]
+    use: [roomkey-nodes]
 
 rules:
   - GEOSITE,category-ads-all,REJECT
