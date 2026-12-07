@@ -160,7 +160,7 @@ launch=$( XRAY_BIN=/usr/local/bin/xray XRAY_CFG_DIR=/usr/local/etc/xray
           _coreperm_launch_problem xray )
 [[ -z "$launch" ]] || fail "roomkey's own start command was refused: '$launch'"
 
-# a service that starts a proxy at boot (3x-ui's x-ui) is refused; roomkey's own are not
+# a service that starts a proxy at boot (another panel's) is refused; roomkey's own are not
 units="$tmp_dir/units3"; mkdir -p "$units/multi-user.target.wants"
 printf '[Service]\nExecStart=/usr/local/x-ui/x-ui\n' >"$units/x-ui.service"
 ln -s ../x-ui.service "$units/multi-user.target.wants/x-ui.service"

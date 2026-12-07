@@ -21,6 +21,6 @@ ALTER TABLE servers ADD COLUMN country TEXT;
 ALTER TABLE join_tokens ADD COLUMN token_enc TEXT;
 
 -- Syncs in the current minute, per server: an agent token that syncs far more
--- often than any psm-agent does is told to slow down.
+-- often than any roomkey-agent does is told to slow down.
 ALTER TABLE servers ADD COLUMN sync_window TEXT;
 ALTER TABLE servers ADD COLUMN sync_count INTEGER NOT NULL DEFAULT 0;

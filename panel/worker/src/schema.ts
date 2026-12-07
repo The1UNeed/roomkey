@@ -22,7 +22,6 @@ import m0016 from '../../migrations/0016_users.sql'
 import m0017 from '../../migrations/0017_user_sync.sql'
 import m0018 from '../../migrations/0018_owned_no_relays.sql'
 import m0019 from '../../migrations/0019_update_tried.sql'
-import m0020 from '../../migrations/0020_rename.sql'
 import m0021 from '../../migrations/0021_metered_cores.sql'
 
 const MIGRATIONS: [name: string, sql: string][] = [
@@ -45,14 +44,13 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0017_user_sync.sql', m0017],
   ['0018_owned_no_relays.sql', m0018],
   ['0019_update_tried.sql', m0019],
-  ['0020_rename.sql', m0020],
   ['0021_metered_cores.sql', m0021],
 ]
 
-/** The database is upstream psm-panel's: roomkey refuses to run on it (see migrate). */
-export class UpstreamDatabase extends Error {
+/** The database is another panel's: roomkey refuses to run on it (see migrate). */
+export class ForeignDatabase extends Error {
   constructor() {
-    super('这个 D1 是另一个面板（上游 psm-panel）的数据库：roomkey 需要一个新的 D1（服务器用 roomkey 的安装命令重新接入）。This D1 holds the database of another panel (upstream psm-panel); roomkey needs a new, empty D1.')
+    super('这个 D1 是另一个面板的数据库：roomkey 需要一个新的 D1（服务器用 roomkey 的安装命令重新接入）。This D1 holds the database of another panel; roomkey needs a new, empty D1.')
   }
 }
 
@@ -65,10 +63,6 @@ export function ensureSchema(db: D1Database): Promise<void> {
 }
 
 async function migrate(db: D1Database) {
-  // the list of applied migrations had an older name: it keeps its rows
-  if (await db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'psm_migrations'`).first()
-    && !(await db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rk_migrations'`).first()))
-    await db.prepare('ALTER TABLE psm_migrations RENAME TO rk_migrations').run()
   await db.prepare(`CREATE TABLE IF NOT EXISTS rk_migrations (
     name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))`).run()
   const done = new Set((await db.prepare('SELECT name FROM rk_migrations').all<{ name: string }>()).results.map((r) => r.name))
@@ -76,13 +70,13 @@ async function migrate(db: D1Database) {
     for (const r of (await db.prepare('SELECT name FROM d1_migrations').all<{ name: string }>()).results) done.add(r.name)
   for (const [name, sql] of MIGRATIONS) {
     if (done.has(name)) continue
-    // roomkey starts from an empty D1. An upstream psm-panel database (servers already
-    // enrolled with upstream psm-agents, its relays, its queued tasks) is
+    // roomkey starts from an empty D1. Another panel's database (servers already
+    // enrolled with its agents, its relays, its queued tasks) is
     // refused rather than converted: those agents know neither node
     // ownership nor roomkey's guard, and nothing would prove their relays
     // came down. Its first roomkey migration is where that shows.
     if (name === '0016_users.sql' && await db.prepare('SELECT 1 FROM servers LIMIT 1').first())
-      throw new UpstreamDatabase()
+      throw new ForeignDatabase()
     try {
       await db.batch([
         ...statements(sql).map((s) => db.prepare(s)),

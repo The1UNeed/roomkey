@@ -8,9 +8,9 @@ ALTER TABLE nodes ADD COLUMN traffic_paused INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE nodes ADD COLUMN traffic_at TEXT;
 ALTER TABLE nodes ADD COLUMN reset_day INTEGER NOT NULL DEFAULT 1;
 
--- PSM's version on the server and its last status report (psm doctor, cores,
+-- roomkey's version on the server and its last status report (roomkey doctor, cores,
 -- nodes, traffic; encrypted: it can hold node secrets).
-ALTER TABLE servers ADD COLUMN psm_version TEXT;
+ALTER TABLE servers ADD COLUMN stack_version TEXT;
 ALTER TABLE servers ADD COLUMN status_enc TEXT;
 ALTER TABLE servers ADD COLUMN status_at TEXT;
 

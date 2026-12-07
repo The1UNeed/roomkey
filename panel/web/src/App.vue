@@ -8,6 +8,7 @@ import Icon from './components/Icon.vue'
 import Footer from './components/Footer.vue'
 import { runAction } from './tasks'
 import TaskDock from './components/TaskDock.vue'
+import RkMark from './components/RkMark.vue'
 
 // A hash route per page (#/users, #/servers …). Each page is its own chunk,
 // fetched the first time it is opened: the sign-in page loads none of them.
@@ -40,6 +41,10 @@ const configured = ref(true)
 const passwordIgnored = ref(false)
 const usernameRequired = ref(false)
 const version = ref('')
+// The first load: the mark circles until the session is known, then splashes,
+// and the cover fades to show the page (docs/DESIGN.md).
+const boot = ref<'loading' | 'done' | 'gone' | 'off'>('loading')
+watch(auth, (a) => { if (a !== 'loading' && boot.value === 'loading') boot.value = 'done' })
 async function checkSession() {
   try {
     const s = await api<{ configured: boolean; authenticated: boolean; version: string; password_ignored?: boolean; username_required?: boolean }>('/api/session')
@@ -83,6 +88,9 @@ onMounted(() => {
 </script>
 
 <template>
+  <div v-if="boot !== 'off'" class="boot" :class="{ gone: boot === 'gone' }" data-test="boot" @transitionend.self="boot = 'off'">
+    <RkMark :state="boot === 'loading' ? 'loading' : 'done'" @end="boot = 'gone'" />
+  </div>
   <Login v-if="auth === 'signed-out'" :configured="configured" :password-ignored="passwordIgnored" :username-required="usernameRequired" @done="auth = 'signed-in'" />
   <template v-else-if="auth === 'signed-in'">
     <header class="topbar">

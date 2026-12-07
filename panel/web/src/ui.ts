@@ -1,5 +1,5 @@
 // What every page shares: toasts, the confirmation dialog, polling, copying.
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { t } from './i18n'
 
 // ── toasts ───────────────────────────────────────────────────────────────────
@@ -33,8 +33,9 @@ export function settleConfirm(v: boolean) {
  * Calls `fn` every `ms` while the page is on screen (not in a hidden tab: a
  * panel left open in the background costs no requests), and at once when it
  * comes back into view. `fast()` true: every `fastMs` instead — while
- * something is on its way to a server. `again()` starts the wait over, at
- * the pace that holds now.
+ * something is on its way to a server, and as soon as it turns true (a
+ * server just added waits 4 s to be seen joining, not the 30 s already
+ * counting). `again()` starts the wait over, at the pace that holds now.
  */
 export function usePoll(fn: () => unknown, ms: number, fast: () => boolean = () => false, fastMs = 3000) {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -51,6 +52,7 @@ export function usePoll(fn: () => unknown, ms: number, fast: () => boolean = () 
     schedule()
   }
   const onVisible = () => { if (document.visibilityState === 'visible') tick() }
+  watch(fast, (now) => { if (now) schedule() })
   onMounted(() => { document.addEventListener('visibilitychange', onVisible); schedule() })
   onUnmounted(() => { stopped = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible) })
   return { now: tick, again: schedule }

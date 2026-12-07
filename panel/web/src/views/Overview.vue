@@ -12,6 +12,7 @@ import { toast, usePoll } from '../ui'
 import StackedBars, { type StackSeries } from '../components/StackedBars.vue'
 import Fob from '../components/Fob.vue'
 import Icon from '../components/Icon.vue'
+import RkMark from '../components/RkMark.vue'
 
 const DAYS = 30
 type UserTraffic = { days: number; today: string; rows: { user_id: number; name: string; day: string; bytes: number }[] }
@@ -179,7 +180,7 @@ const ICON = { err: 'alert', warn: 'alert', info: 'info' } as const
       <ul v-if="servers.length" class="rows">
         <li v-for="s in servers" :key="s.id">
           <a class="row" href="#/servers" style="grid-template-columns: minmax(0, 1fr) auto">
-            <span class="status" :class="s.status"><span class="dot" /><b style="color: var(--ink); font-weight: 550">{{ s.name }}</b>
+            <span class="status" :class="s.status"><RkMark v-if="s.status === 'online'" class="status-mark" state="online" decorative /><span v-else class="dot" /><b style="color: var(--ink); font-weight: 550">{{ s.name }}</b>
               <span class="faint small">{{ t('{n} 个节点', { n: s.node_count }) }}</span></span>
             <span class="num small muted">{{ formatBytes(s.traffic_used) }}</span>
           </a>

@@ -48,6 +48,7 @@ describe('English for every text', () => {
       ...zhValues(block(read('views/Subscriptions.vue'), 'const formats')), ...zhValues(block(read('views/Settings.vue'), 'const IPCHECK_DBS')),
       ...zhValues(block(read('views/Audit.vue'), 'const categories')), ...zhValues(block(read('App.vue'), 'const pages')),
       ...zhValues(block(read('App.vue'), 'THEME_LABEL')),
+      ...zhValues(block(read('components/RkMark.vue'), 'const MARK_LABEL')),
       '全部', '正常', '已暂停', '在线', '其他', '周一', '周二', '周三', '周四', '周五', '周六', '周日',
       '只在机密里', '保存在数据库里', '机密里也有了', '机密和数据不一致',
     ]

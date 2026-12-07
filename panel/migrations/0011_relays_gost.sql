@@ -1,4 +1,4 @@
--- Relays gain what gost brings (psm relay --engine gost): an engine, a mode
+-- Relays gain what gost brings (roomkey relay --engine gost): an engine, a mode
 -- (a forward, or a tunnel from the entry server to an exit server that alone
 -- forwards to the landing side), several landing targets shared by a strategy
 -- with health checks, a rate limit, a monthly quota and an expiry, and a port

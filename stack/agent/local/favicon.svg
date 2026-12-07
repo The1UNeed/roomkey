@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- the roomkey mark (docs/DESIGN.md): two jade arcs around a brass key -->
+  <path d="M11.25 43.03 A23.5 23.5 0 0 1 38.48 9.41" fill="none" stroke="#2d9173" stroke-width="7.4" stroke-linecap="round"/>
+  <path d="M52.75 20.97 A23.5 23.5 0 0 1 25.52 54.59" fill="none" stroke="#2d9173" stroke-width="7.4" stroke-linecap="round"/>
+  <path d="M28.2 32.4 A7.1 7.1 0 1 1 35.8 32.4 L38.9 44 L25.1 44 Z" fill="#e0a430"/>
+</svg>

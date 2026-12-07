@@ -288,8 +288,14 @@ export async function userSyncResult(env: Env, serverId: number, payload: { meta
   }
 }
 
-/** Where the server software is installed from (the older install command); PSM_REPO is its name before the rename. */
-export const stackRepo = (env: Env): string | undefined => env.STACK_REPO ?? env.PSM_REPO
+/** The roomkey mark (docs/DESIGN.md), inline: the subscription page's CSP allows no images. */
+const MARK_SVG = '<svg class="mark" viewBox="0 0 64 64" aria-hidden="true">'
+  + '<path d="M11.25 43.03 A23.5 23.5 0 0 1 38.48 9.41" fill="none" stroke="#2d9173" stroke-width="7.4" stroke-linecap="round"/>'
+  + '<path d="M52.75 20.97 A23.5 23.5 0 0 1 25.52 54.59" fill="none" stroke="#2d9173" stroke-width="7.4" stroke-linecap="round"/>'
+  + '<path d="M28.2 32.4 A7.1 7.1 0 1 1 35.8 32.4 L38.9 44 L25.1 44 Z" fill="#e0a430"/></svg>'
+
+/** Where the server software is installed from (the older install command). */
+export const stackRepo = (env: Env): string | undefined => env.STACK_REPO
 
 // ── what a server reports ────────────────────────────────────────────────────
 
@@ -784,8 +790,8 @@ function selfPage(c: C, u: UserRow, state: UserState, url: string, nodeNames: st
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>${esc(u.name)} 的订阅</title>
 <style nonce="${nonce}">
-:root{--bg:#f6f7f9;--card:#fff;--text:#1b1f24;--muted:#6b7280;--line:#e5e7eb;--accent:#2f6fed;--ok:#1f8b4c;--bad:#c2410c;color-scheme:light dark;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
-@media (prefers-color-scheme:dark){:root{--bg:#111317;--card:#1a1d23;--text:#e6e8eb;--muted:#9aa1ab;--line:#2a2e36;--accent:#5b8cff;--ok:#4ade80;--bad:#fb923c}}
+:root{--bg:#f6f7f9;--card:#fff;--text:#1b1f24;--muted:#6b7280;--line:#e5e7eb;--accent:#1e4a3c;--ok:#1f8b4c;--bad:#c2410c;color-scheme:light dark;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#111317;--card:#1a1d23;--text:#e6e8eb;--muted:#9aa1ab;--line:#2a2e36;--accent:#bfdccd;--ok:#4ade80;--bad:#fb923c}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);line-height:1.55}
 main{max-width:560px;margin:0 auto;padding:28px 16px 48px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:14px}
@@ -798,9 +804,10 @@ a.btn{display:flex;justify-content:space-between;align-items:center;text-decorat
 a.btn:hover{border-color:var(--accent)}a.btn b{color:var(--accent);font-weight:600}
 button{font:inherit;width:100%;margin-top:10px;padding:10px;border-radius:10px;border:1px solid var(--accent);background:transparent;color:var(--accent);cursor:pointer}
 ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+.mark{width:36px;height:36px;display:block;margin-bottom:10px}
 </style></head><body><main>
 ${wechat ? `<div class="card warn"><strong>请在浏览器中打开</strong><p class="muted">微信里点「导入」不会有反应：点右上角「⋯」，选「在浏览器打开」（iPhone 选「在 Safari 中打开」）。</p></div>` : ''}
-<div class="card"><h1>${esc(u.name)}</h1><span class="state">${esc(STATE_LABELS[state])}</span>
+<div class="card">${MARK_SVG}<h1>${esc(u.name)}</h1><span class="state">${esc(STATE_LABELS[state])}</span>
 ${why ? `<p class="muted">${why}</p>` : ''}
 ${usageText}${perServer ? `<div style="margin-top:8px">${perServer}</div>` : ''}
 </div>

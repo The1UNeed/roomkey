@@ -1,3 +1,5 @@
+<img src="panel/web/public/logo.svg" width="64" alt="">
+
 # roomkey
 
 A self-hosted panel for sharing a few proxy servers with friends and family: one key per person. The panel runs on your own Cloudflare account (Workers + D1); each server runs roomkey and connects out to it. Each user has a subscription link, a traffic limit, an expiry date and the nodes they may use, and the panel shows how much each of them used, day by day. Servers report in by themselves; the panel never carries proxy traffic.
@@ -19,17 +21,13 @@ It asks what you want:
 
 Every question shows a suggestion in [brackets]: press Enter to take it. The panel can keep itself and every server up to date: in Settings → Update, pick an update window and turn on automatic updates. A server must be **freshly installed**: roomkey refuses one that already runs other proxies or nginx, and changes nothing there. From a checkout, `./setup.sh` does the same. Details: [docs/DEPLOY.md](docs/DEPLOY.md).
 
-### Servers installed before the rename
-
-Servers set up while the server side was still called PSM (`/opt/psm`, `psm`, `psm-agent`) move to roomkey's names by themselves: press **Upgrade** for the server on the panel's Servers page. The first roomkey code that runs there moves directories, units, configs and firewall rules to the new names and keeps every user, node and traffic count (`stack/lib/legacy.sh`). Don't run the install command again on such a server.
-
 ## Layout
 
 | Folder | What it is |
 |---|---|
 | `panel/` | The panel on Cloudflare Workers + D1: users, servers, nodes, per-user subscriptions and traffic. |
 | `stack/` | roomkey on each server: installs and runs the proxy cores (Xray / sing-box / mihomo), and `roomkey-agent`, which talks to the panel. The command on a server is `roomkey`. |
-| `docs/` | Deployment notes and the plan the build followed. |
+| `docs/` | Deployment notes ([DEPLOY.md](docs/DEPLOY.md)), the design guide ([DESIGN.md](docs/DESIGN.md)) and the plan the build followed. |
 
 roomkey started from other open-source projects and is its own program now; [NOTICE](NOTICE) names them all, with their licenses.
 
@@ -39,7 +37,6 @@ roomkey started from other open-source projects and is its own program now; [NOT
 cd panel && npm ci && npm run typecheck && npm test && npm run build && npm run e2e
 cd stack && bash scripts/ci.sh                      # ShellCheck, i18n, shell tests (Debian)
 cd stack/agent && go vet ./... && go test ./...
-stack/tests/integration/legacy-move.sh <ref>        # a real PSM-era install, moved (Docker, systemd)
 ```
 
 ## Rules for this project

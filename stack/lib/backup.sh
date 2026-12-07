@@ -157,7 +157,6 @@ do_restore() {
         bak_dir=$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)
         [[ -n "$bak_dir" ]] || { rm -rf "$tmp_dir"; log_error "$(t backup.extract_failed "$full_path")"; return 1; }
     fi
-    _restore_legacy_names "$bak_dir"
     if ! _restore_layout_ok "$bak_dir"; then
         rm -rf "$tmp_dir"; log_error "roomkey restore: $archive is not a roomkey backup (a migration export?); nothing was restored"; return 1
     fi
@@ -252,23 +251,6 @@ do_restore() {
         return 1
     fi
     log_ok "$(t backup.restore_done)"
-}
-
-# A backup from before roomkey had its own names (psm_config, psmu- accounts,
-# /etc/psm paths): its names become roomkey's the way the server's own did
-# (lib/legacy.sh), or old accounts would come back as someone else's and the
-# store would be skipped.
-_restore_legacy_names() {   # <backup dir>
-    local b="$1" d
-    [[ -d "$b/psm_config" && ! -e "$b/rk_config" ]] || grep -rqsE 'psmu-|/etc/psm/|/opt/psm/' "$b" || return 0
-    [[ -d "$b/psm_config" && ! -e "$b/rk_config" ]] && mv "$b/psm_config" "$b/rk_config"
-    ( source "$LIB_DIR/legacy.sh"
-      # the store's state file, and its one key with the old prefix (as the move does)
-      _lg_move "$b/rk_config/psm.state" "$b/rk_config/roomkey.state"
-      [[ -f "$b/rk_config/roomkey.state" ]] && sed -i 's/^psm_lang=/rk_lang=/' "$b/rk_config/roomkey.state"
-      for d in "$b"/*; do
-          if [[ "$d" == "$b/rk_config" ]]; then _lg_rewrite_tree "$d" _lg_paths_sed; else _lg_rewrite_tree "$d" _lg_core_sed; fi
-      done ) || true
 }
 
 # A roomkey backup: a directory of its components (xray, hysteria, rk_config, ssl,

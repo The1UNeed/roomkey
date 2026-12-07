@@ -10,12 +10,23 @@ import Modal from '../components/Modal.vue'
 import RowMenu from '../components/RowMenu.vue'
 import SecretText from '../components/SecretText.vue'
 import Icon from '../components/Icon.vue'
+import RkMark from '../components/RkMark.vue'
 
 const servers = ref<Server[]>([])
 const ipcheck = ref<Server | null>(null)
 const loaded = ref(false)
+// a server seen waiting to join, then online: its mark plays "joined" once (docs/DESIGN.md)
+const justJoined = ref(new Set<number>())
 async function load() {
-  try { servers.value = await api<Server[]>('/api/servers') } catch (e) { toast(errorText(e), 'err') } finally { loaded.value = true }
+  try {
+    const before = new Map(servers.value.map((s) => [s.id, s.status]))
+    servers.value = await api<Server[]>('/api/servers')
+    for (const s of servers.value) {
+      if (before.get(s.id) !== 'pending' || s.status !== 'online') continue
+      justJoined.value.add(s.id)
+      toast(t('{name} 已接入', { name: s.name }))
+    }
+  } catch (e) { toast(errorText(e), 'err') } finally { loaded.value = true }
 }
 onMounted(load)
 usePoll(load, 30000, () => servers.value.some((s) => s.status === 'leaving' || s.status === 'pending'), 4000)
@@ -31,6 +42,7 @@ const add = reactive({ open: false, name: '', note: '', error: '' })
 /** One change at a time per server (its task, if it has one, is underWay). */
 const keyOf = (s: { id: number }) => `server:${s.id}`
 const command = ref<{ server: string; id: number; text: string } | null>(null)
+const joinedNow = computed(() => !!command.value && servers.value.some((s) => s.id === command.value!.id && s.status === 'online'))
 const submitAdd = () => runAction('server:new', t('添加服务器'), async () => {
   add.error = ''
   try {
@@ -145,8 +157,6 @@ async function upgrade(s: Server) {
 type Check = { id?: string; status?: string; message?: string }
 type Report = {
   stack_version?: string; agent_version?: string
-  /** the same, from a roomkey-agent before 0.16 */
-  psm_version?: string
   cores?: { core: string; installed: boolean; version: string; active: boolean }[] | null
   doctor?: { checks?: Check[]; results?: Check[] } | null
   nodes?: { items?: unknown[] } | null
@@ -243,7 +253,10 @@ const counts = computed(() => ({
           <tr v-for="s in servers" :key="s.id" :data-test="`server-${s.name}`" :data-status="s.status">
             <td><b>{{ s.name }}</b><span v-if="subName(s)" class="sub">{{ subName(s) }}</span></td>
             <td>
-              <span class="status" :class="s.status"><span class="dot" />{{ statusText(s.status) }}</span>
+              <span class="status" :class="s.status">
+                <RkMark v-if="s.status === 'online'" class="status-mark" :state="justJoined.has(s.id) ? 'joined' : 'online'" decorative
+                        @end="justJoined.delete(s.id)" />
+                <span v-else class="dot" />{{ statusText(s.status) }}</span>
               <span v-if="s.leave_error" class="badge err" :title="s.leave_error">{{ t('卸载失败') }}</span>
               <span class="sub" :title="localTime(s.last_seen)">{{ s.last_seen ? t('同步于 {when}', { when: ago(s.last_seen) }) : t('从未同步') }}</span>
             </td>
@@ -347,6 +360,10 @@ const counts = computed(() => ({
     <div class="dialog-body" data-test="server-command">
       <p style="margin-top: 0">{{ t('在 {name} 上以 root 执行：', { name: command.server }) }}</p>
       <InstallCommand :command="command.text" />
+      <p class="join-wait" data-test="join-wait">
+        <RkMark class="inline-mark" :state="joinedNow ? 'done' : 'loading'" decorative />
+        {{ joinedNow ? t('{name} 已接入', { name: command.server }) : t('等 {name} 接入…', { name: command.server }) }}
+      </p>
       <p class="help">{{ t('24 小时内有效，只能用一次；再点“安装命令”看到的还是这一条。命令里的令牌能让一台机器以这台服务器的身份接入，不要外传。') }}</p>
     </div>
     <template #foot>
@@ -374,11 +391,11 @@ const counts = computed(() => ({
   <Modal v-if="diag" :title="t('{name} 的诊断', { name: diag.server.name })" @close="closeDiag">
     <div class="dialog-body" data-test="diagnostics">
       <p class="muted" style="margin-top: 0">
-        <span v-if="diag.pending"><span class="spinner" /> {{ t('正在收集（roomkey doctor、内核、节点）…') }}</span>
+        <span v-if="diag.pending"><RkMark class="inline-mark" state="loading" mono decorative /> {{ t('正在收集（roomkey doctor、内核、节点）…') }}</span>
         <span v-else>{{ t('收集于 {when}', { when: localTime(diag.at) }) }}</span>
       </p>
       <dl v-if="diag.report" class="facts">
-        <dt>{{ t('roomkey 版本') }}</dt><dd>{{ diag.report.stack_version || diag.report.psm_version || '—' }}</dd>
+        <dt>{{ t('roomkey 版本') }}</dt><dd>{{ diag.report.stack_version || '—' }}</dd>
         <dt>roomkey-agent</dt><dd>{{ diag.report.agent_version || '—' }}</dd>
         <dt>{{ t('内核') }}</dt>
         <dd data-test="diag-cores">
