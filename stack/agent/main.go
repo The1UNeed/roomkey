@@ -112,7 +112,6 @@ type config struct {
 	Panel     string `json:"panel"`                // https://roomkey.example.com
 	Token     string `json:"token"`                // this server's agent token
 	CLI       string `json:"cli,omitempty"`        // the roomkey command, /usr/local/bin/roomkey by default
-	OldCLI    string `json:"psm,omitempty"`        // the same, as configs from before the rename spell it
 	AllowHTTP bool   `json:"allow_http,omitempty"` // local testing only
 	// The local page (local.go): where it listens (loopback only; "off" for
 	// none) and its password (PBKDF2, set with roomkey-agent local-password). A
@@ -148,13 +147,8 @@ func loadConfig(path string) (*config, error) {
 		return nil, errors.New("token: missing or too short; run roomkey-agent join")
 	}
 	if c.CLI == "" {
-		c.CLI = c.OldCLI
-	}
-	// a config from before the rename may still name the old command
-	if c.CLI == "" || c.CLI == "/usr/local/bin/psm" {
 		c.CLI = "/usr/local/bin/roomkey"
 	}
-	c.OldCLI = ""
 	return &c, nil
 }
 

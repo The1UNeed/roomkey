@@ -6,33 +6,12 @@ set -euo pipefail
 RK_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 LIB_DIR="$RK_ROOT/lib"
 
-# Installed before roomkey had its own names (/opt/psm, psm-agent …), or a
-# move to them cut short: the server moves first, then this command runs again
-# from /opt/roomkey (lib/legacy.sh).
-if [[ -z "${RK_LEGACY_DONE:-}" && ( "$RK_ROOT" == /opt/psm || -f "$RK_ROOT/.roomkey-moving" ) ]]; then
-    source "$LIB_DIR/legacy.sh"
-    rk_legacy_entry "$@"
-fi
-
 source "$LIB_DIR/common.sh"
-
-# what the move left for an old roomkey-agent goes once it is no longer needed
-if [[ $EUID -eq 0 && ( -L /opt/psm || -L /etc/psm || -L /usr/local/bin/psm ) ]]; then
-    ( source "$LIB_DIR/legacy.sh"; rk_legacy_cleanup ) 2>/dev/null || true
-fi
 
 # ── Scriptable command interface ───────────────────────────────────────────────
 # These commands run before the interactive root check and automatic updater.
 # Read-only automation must not unexpectedly mutate the checked-out program.
 case "${1:-}" in
-    legacy-move)
-        # started by lib/legacy.sh when the move could not run where it was asked
-        # for; by the time this runs from here, it has happened: the cores
-        # come under the start check as after any upgrade
-        source "$LIB_DIR/coreperm.sh"
-        rk_guard_all
-        exit $?
-        ;;
     doctor)
         shift
         source "$LIB_DIR/doctor.sh"
@@ -322,36 +301,38 @@ _banner() {
     local WH='\033[97m'   # bright white
     local DM='\033[2m'    # dim
 
-    # ASCII art — "JQ roomkey" with letter spacing (J Q · P S M)
-    local L1='     _    ___          ____    ____    __  __ '
-    local L2='    | |  / _ \        |  _ \  / ___| |  \/  |'
-    local L3=" _  | | | | | |       | |_) | \___ \ | |\/| |"
-    local L4='| |_| | | |_| |       |  __/   ___) | | |  | |'
-    local L5=' \___/   \__\_|       |_|     |____/ |_|  |_|'
+    # ASCII art — "ROOMKEY"
+    local L1=' ____   ___   ___  __  __ _  _________   __'
+    local L2='|  _ \ / _ \ / _ \|  \/  | |/ / ____\ \ / /'
+    local L3="| |_) | | | | | | | |\/| | ' /|  _|  \ V / "
+    local L4='|  _ <| |_| | |_| | |  | | . \| |___  | |  '
+    local L5='|_| \_\\___/ \___/|_|  |_|_|\_\_____| |_|  '
 
-    # The roomkey logo (the documentation site's "P" with a dot), five rows beside
-    # the title, in the logo's own green and blue. Each row is 11 columns wide.
+    # The roomkey mark (docs/DESIGN.md): two arcs, open at the top right and
+    # the bottom left, around a key; five rows beside the title, in the mark's
+    # jade and brass. Each row is 11 columns wide.
     # Left out when the terminal is too narrow for both.
     # Width: stty first (a minimal Alpine has no tput), then tput, then
     # $COLUMNS. Every step may fail without ending the menu (set -e, pipefail).
-    local LG=() LGC LDC cols colors
+    local LG=() LGC LRC cols colors
     cols=$(stty size 2>/dev/null </dev/tty | awk '{print $2}' || true)
     [[ "$cols" =~ ^[0-9]+$ ]] || cols=$(tput cols 2>/dev/null || true)
     [[ "$cols" =~ ^[0-9]+$ ]] || cols=${COLUMNS:-80}
     [[ "$cols" =~ ^[0-9]+$ ]] || cols=80
     if (( cols >= 66 )); then
         colors=$(tput colors 2>/dev/null || true)
-        if [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* || "${TERM:-}" == *256color* ]] \
-            || { [[ "$colors" =~ ^[0-9]+$ ]] && (( colors >= 256 )); }; then
-            LGC='\033[38;5;42m'; LDC='\033[38;5;39m'
+        if [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]]; then
+            LGC='\033[38;2;45;145;115m'; LRC='\033[38;2;224;164;48m'      # #2d9173, #e0a430
+        elif [[ "${TERM:-}" == *256color* ]] || { [[ "$colors" =~ ^[0-9]+$ ]] && (( colors >= 256 )); }; then
+            LGC='\033[38;5;36m'; LRC='\033[38;5;178m'
         else
-            LGC='\033[32m'; LDC='\033[34m'
+            LGC='\033[32m'; LRC='\033[33m'
         fi
-        LG=("${BOLD}${LGC}━━━━━━━━┓${NC}  "
-            "${BOLD}${LGC}        ┃${NC}  "
-            "${BOLD}${LGC}   ┏━━━━┛${NC}  "
-            "${BOLD}${LGC}   ┃${NC}       "
-            "${BOLD}${LGC}   ┃${NC}    ${LDC}●${NC}  ")
+        LG=("${BOLD}${LGC} ╭────   ${NC}  "
+            "${BOLD}${LGC} │  ${LRC}●${LGC}  ╷ ${NC}  "
+            "${BOLD}${LGC} │  ${LRC}▲${LGC}  │ ${NC}  "
+            "${BOLD}${LGC} ╵     │ ${NC}  "
+            "${BOLD}${LGC}   ────╯ ${NC}  ")
     fi
 
     echo ""

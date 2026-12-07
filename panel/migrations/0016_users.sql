@@ -2,15 +2,15 @@
 -- and their own subscriptions; node hostnames kept on the server's address;
 -- alerts. See worker/src/users.ts and worker/src/roomkey.ts.
 
--- roomkey starts from an empty D1: on a psm-panel database (servers already
--- enrolled with upstream psm-agents) this fails, and the migration with it,
+-- roomkey starts from an empty D1: on another panel's database (servers already
+-- enrolled with that panel's agents) this fails, and the migration with it,
 -- by `wrangler d1 migrations apply` as well as the panel's own runner.
 CREATE TABLE IF NOT EXISTS roomkey_fresh (servers_before INTEGER NOT NULL CHECK (servers_before = 0));
 INSERT INTO roomkey_fresh SELECT COUNT(*) FROM servers;
 
 CREATE TABLE IF NOT EXISTS users (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    name              TEXT NOT NULL UNIQUE,              -- psm user name: a-z0-9_-, up to 32
+    name              TEXT NOT NULL UNIQUE,              -- user name on the server: a-z0-9_-, up to 32
     note              TEXT NOT NULL DEFAULT '',
     uuid_enc          TEXT NOT NULL,                     -- AES-GCM, like nodes.params_enc
     password_enc      TEXT NOT NULL,

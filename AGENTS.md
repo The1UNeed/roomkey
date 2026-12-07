@@ -6,11 +6,11 @@ Instructions for coding agents (and people). [README.md](README.md) has the layo
 
 **Design principle.** Whenever someone starts something in the panel, they can see it is under way, they can't start it again (or start something that conflicts with it) until it ends, and they see how it ended. This applies to **every** action: new buttons, menu items, forms, selects that save when changed, and Enter in a field.
 
-What it looks like is already built, so use it rather than adding another spinner, banner or progress bar:
+What it looks like is already built, so use it rather than adding another spinner, banner or progress bar. [docs/DESIGN.md](docs/DESIGN.md) is the design guide (the mark, colour, motion, and where each goes):
 
 - **A toast** says what was started, and how it ended when that matters.
-- **The task ring** (`TaskDock.vue`) is the small circle in the bottom-right corner. Its ring is the progress of everything under way, and a click opens the list. It is mounted once, in `App.vue`.
-- **The control that started it** is disabled, and says what is happening when there is room ("Updating…").
+- **The task ring** (`TaskDock.vue`) is the small circle in the bottom-right corner. The mark in it circles and fills to the progress of everything under way, and a click opens the list. It is mounted once, in `App.vue`.
+- **The control that started it** is disabled, shows the mark circling (`<RkMark class="inline-mark" state="loading" mono decorative />`), and says what is happening when there is room ("Updating…").
 
 ### 1. Every request that changes something goes through `runAction()`
 
@@ -69,6 +69,14 @@ A task goes on after the request returns, so the rules are stricter:
 1. `npm test` in `panel/`. `web/src/actions.test.ts` fails for a request that changes something outside `runAction()`, a task kind that is in neither list, and a shown task with no title. Fix the code; don't loosen the test. It can't see a missing `:disabled`, or a plain `enqueue()` where `enqueueOnce()` belongs, so check those yourself.
 2. For a new kind of task, add an e2e check to `panel/e2e/e2e.mjs` that sends the request several times at once with `Promise.all` and finds one task.
 3. Try it in a browser: double-click, press Enter twice, close and reopen the dialog, reload the page, open a second tab, and take the server offline.
+
+## Design
+
+Follow [docs/DESIGN.md](docs/DESIGN.md). In short:
+- Anything under way shows the mark (`components/RkMark.vue`) as arcs only. The key appears only when it has ended.
+- Progress fills only to a value that was reported, and waiting shows as waiting.
+- Use colours from the tokens in `style.css`, never your own.
+- Don't add a spinner or animation of your own: `web/src/mark.test.ts` fails on a `.spinner`.
 
 ## Texts
 

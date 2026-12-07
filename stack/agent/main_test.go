@@ -1150,13 +1150,11 @@ func TestRealityProbe(t *testing.T) {
 	}
 }
 
-// A config written before the rename names the command under "psm", often as
-// the old path: either way the agent runs the roomkey command.
-func TestConfigFromBeforeTheRename(t *testing.T) {
+// The config names the roomkey command under "cli"; without it, the agent
+// runs the installed one.
+func TestConfigCLI(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct{ body, want string }{
-		{`{"panel":"https://p.example.com","token":"` + strings.Repeat("a", 40) + `","psm":"/usr/local/bin/psm"}`, "/usr/local/bin/roomkey"},
-		{`{"panel":"https://p.example.com","token":"` + strings.Repeat("a", 40) + `","psm":"/opt/x/manager.sh"}`, "/opt/x/manager.sh"},
 		{`{"panel":"https://p.example.com","token":"` + strings.Repeat("a", 40) + `","cli":"/bin/rk"}`, "/bin/rk"},
 		{`{"panel":"https://p.example.com","token":"` + strings.Repeat("a", 40) + `"}`, "/usr/local/bin/roomkey"},
 	} {

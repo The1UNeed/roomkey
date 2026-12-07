@@ -259,7 +259,7 @@ panel_install_command() {   # <admin url> <username> <password> <server name>
 }
 install_here() {   # runs INSTALL_CMD as root; says what happened
     note "roomkey first checks this server and refuses (changing nothing) if it already runs other"
-    note "proxies (3x-ui, Xray, Marzban…) or nginx."
+    note "proxies or proxy panels, or nginx."
     if $SUDO sh -c "$INSTALL_CMD"; then return 0; fi
     warn "the install above did not finish; the server was left as the check found it"
     return 1
@@ -853,7 +853,7 @@ ${B}Install command for "$SERVER_NAME"${N} — run it as root on the server (wor
 
 ${Y}Before you run it:${N}
   • Use a ${B}freshly installed${N} VPS (Debian 12/13, Ubuntu 22.04/24.04 or Alpine). roomkey refuses a
-    server that already runs other proxies (3x-ui, Xray, Marzban…) or nginx, and changes nothing there.
+    server that already runs other proxies or proxy panels, or nginx, and changes nothing there.
   • Open ports 80 and 443 in the provider's firewall.
   • Then, in the panel: create nodes on the server and users for your friends.
 More servers: the panel's 服务器 page → 添加服务器, or on that server run this setup and choose 2.

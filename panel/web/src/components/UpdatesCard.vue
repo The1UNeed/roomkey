@@ -9,6 +9,7 @@ import { api, errorText } from '../api'
 import { isRunning, panelUpdate, runAction, runPanelUpdate, tasksEnded, underWay, type PanelJob } from '../tasks'
 import { confirmAction, toast } from '../ui'
 import { t } from '../i18n'
+import RkMark from './RkMark.vue'
 
 type State = {
   auto: boolean; window: { start: number; end: number; tz: string }; local_hour: number; in_window: boolean
@@ -142,10 +143,10 @@ const ago = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso
       </div>
       <div class="hstack" style="margin-top: 14px">
         <button class="btn" :class="{ primary: st.panel.newer }" type="button" :disabled="!st.panel.newer || !!st.panel.missing.length || !!busy" data-test="update-panel" @click="updatePanel">
-          <span v-if="busy === 'panel'" class="spinner" />{{ busy === 'panel' ? t('更新中…') : st.panel.newer ? t('立即更新面板到 {v}', { v: st.panel.latest?.version ?? '' }) : t('面板已是最新') }}
+          <RkMark v-if="busy === 'panel'" class="inline-mark" state="loading" mono decorative />{{ busy === 'panel' ? t('更新中…') : st.panel.newer ? t('立即更新面板到 {v}', { v: st.panel.latest?.version ?? '' }) : t('面板已是最新') }}
         </button>
         <button class="btn" type="button" :disabled="!ready.length || !!busy" data-test="update-servers" @click="updateServers">
-          <span v-if="busy === 'servers'" class="spinner" />{{ !ready.length && st.servers.some(updating) ? t('服务器更新中…') : t('更新所有服务器') }}
+          <RkMark v-if="busy === 'servers'" class="inline-mark" state="loading" mono decorative />{{ !ready.length && st.servers.some(updating) ? t('服务器更新中…') : t('更新所有服务器') }}
         </button>
       </div>
     </template>

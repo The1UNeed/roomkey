@@ -7,7 +7,14 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 </head>
 <body>
-  <div id="app"></div>
+  <!-- until the page's code runs: the mark's arcs circling (docs/DESIGN.md); the page replaces this -->
+  <div id="app"><div style="position:fixed;inset:0;display:grid;place-items:center">
+    <svg viewBox="0 0 64 64" width="56" height="56" aria-label="loading" style="animation:rk-boot 1.6s linear infinite">
+      <circle cx="32" cy="32" r="23.5" pathLength="360" fill="none" stroke="#2d9173" stroke-width="7.4" stroke-linecap="round" stroke-dasharray="134 46"
+              transform="rotate(152 32 32)"/>
+    </svg>
+    <style>@keyframes rk-boot{to{transform:rotate(360deg)}}@media (prefers-color-scheme:dark){html{background:#121715}}@media (prefers-reduced-motion:reduce){svg{animation:none!important}}</style>
+  </div></div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@ import { isRunning, runAction } from '../tasks'
 import { toast } from '../ui'
 import Modal from './Modal.vue'
 import { joinList, t } from '../i18n'
+import RkMark from './RkMark.vue'
 
 type Svc = { id: string; name: string; status: 'yes' | 'partial' | 'no' | 'fail' | 'na'; region: string; detail: string; type: '' | 'native' | 'dns' }
 type Fam = {
@@ -110,8 +111,8 @@ const rows = computed(() => {
         {{ state.needs === 'join' ? t('接入后才能检测。') : t('在服务器列表的 ⋯ 里先点「更新这台服务器」，再回来检测。') }}
       </div>
       <p class="muted" style="margin-top: 0">
-        <span v-if="state?.pending || starting"><span class="spinner" /> {{ t('正在检测（一般 10–30 秒）…') }}</span>
-        <span v-else-if="!state"><span class="spinner" /> {{ t('读取中…') }}</span>
+        <span v-if="state?.pending || starting"><RkMark class="inline-mark" state="loading" mono decorative /> {{ t('正在检测（一般 10–30 秒）…') }}</span>
+        <span v-else-if="!state"><RkMark class="inline-mark" state="loading" mono decorative /> {{ t('读取中…') }}</span>
         <span v-else-if="state.at">{{ t('检测于 {when}', { when: localTime(state.at) }) }}<template v-if="state.report"> · ipcheck {{ state.report.version }}</template></span>
       </p>
       <div v-if="state?.error && !state.pending" class="notice err" data-test="ipcheck-error"><strong>{{ t('检测没有完成') }}</strong>{{ state.error }}</div>
@@ -184,7 +185,7 @@ const rows = computed(() => {
     <template #foot>
       <button class="btn ghost" type="button" data-test="ipcheck-close" @click="emit('close')">{{ t('关闭') }}</button>
       <button class="btn primary" type="button" :disabled="!state || state.pending || starting || !!state.needs" data-test="ipcheck-run" @click="start">
-        <span v-if="state?.pending || starting" class="spinner" />{{ state?.report ? t('重新检测') : t('开始检测') }}
+        <RkMark v-if="state?.pending || starting" class="inline-mark" state="loading" mono decorative />{{ state?.report ? t('重新检测') : t('开始检测') }}
       </button>
     </template>
   </Modal>

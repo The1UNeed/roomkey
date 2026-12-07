@@ -11,10 +11,6 @@ Servers are installed from the panel: Servers → Add server gives a one-line co
 - **Meters that keep counting.** Node traffic is counted by Xray's stats and the firewall (`lib/traffic.sh`); counts survive restarts, node edits and moves.
 - **One writer.** User, node and traffic changes take the same lock; restores and upgrades stage their work and never leave a core half-configured.
 
-## Servers from before the rename
-
-An install from when this was called PSM (`/opt/psm`, `psm`, `psm-agent`, `psm-*` units) moves to roomkey's names the first time roomkey's code runs from the old place, which is what the panel's Upgrade does. `lib/legacy.sh` says exactly what moves and what is left alone; `tests/legacy-move.sh` and `tests/integration/legacy-move.sh` cover it.
-
 ## Checks
 
 ```bash

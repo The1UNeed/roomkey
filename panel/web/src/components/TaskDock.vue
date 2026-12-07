@@ -1,14 +1,17 @@
 <script setup lang="ts">
-// The circle in the corner while something is under way: its ring is how far
-// along it all is, and a click opens the list. It leaves by itself a few
-// seconds after everything went well. A failure stays until it is cleared.
+// The circle in the corner while something is under way: the mark in it
+// circles and fills to how far along it all is (docs/DESIGN.md), and a click
+// opens the list. Waiting for an offline server, it stands still with a clock.
+// When everything went well it splashes, then leaves by itself a few seconds
+// later. A failure shows a red key and stays until it is cleared.
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ago } from '../api'
 import { t } from '../i18n'
 import { actions, clearTasks, isActive, isMoving, isStalled, panelProgress, panelUpdate, refreshTasks, resetTasks, taskDetail, taskProgress, tasks, tasksBusy, taskTitle } from '../tasks'
 import { usePoll } from '../ui'
 import Icon from './Icon.vue'
-import TaskRing from './TaskRing.vue'
+import RkMark from './RkMark.vue'
+import { dockMark } from '../mark'
 
 const { again } = usePoll(refreshTasks, 60000, () => tasksBusy.value)
 watch(tasksBusy, again)   // the new pace starts now, not after the wait already set
@@ -86,7 +89,7 @@ const reload = () => location.reload()
       </header>
       <ul>
         <li v-for="x in items" :key="x.key" :class="x.state" :data-state="x.state" data-test="task">
-          <TaskRing v-if="x.state === 'moving'" :progress="x.progress" moving />
+          <RkMark v-if="x.state === 'moving'" state="progress" :progress="x.progress" decorative />
           <Icon v-else :name="ICONS[x.state]" />
           <div>
             <span class="task-title">{{ x.title }}</span>
@@ -99,9 +102,8 @@ const reload = () => location.reload()
     </section>
     <button type="button" class="task-button" :class="mood" :aria-expanded="open" aria-controls="task-list"
             :aria-label="summary" :title="summary" data-test="tasks-toggle" @click="open = !open">
-      <TaskRing :progress="progress" :moving="moving > 0" />
+      <RkMark :state="dockMark(mood)" :progress="progress" decorative />
       <span v-if="mood === 'moving'" class="task-count">{{ moving }}</span>
-      <Icon v-else :name="ICONS[mood]" />
     </button>
   </div>
 </template>

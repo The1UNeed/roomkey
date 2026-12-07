@@ -751,4 +751,12 @@ export const EN: Record<string, string> = {
   "也给 {n} 个不按用户计量的节点（所在服务器还数不了每个人的流量：升级 roomkey-agent 后就能）": "Also give the {n} nodes that don’t count per user (their servers can’t count each person’s traffic yet; upgrading roomkey-agent fixes that)",
   "{n} 个节点所在的服务器还数不了每个人的流量，那些节点上的流量不会记在这里：在「服务器」页升级 roomkey-agent。": "The servers of {n} of their nodes can’t count each person’s traffic yet, so traffic on those nodes isn’t shown here. Upgrade roomkey-agent on the Servers page.",
   "mihomo 节点的流量按连接抽样统计，可能比实际略少。": "Traffic on mihomo nodes is counted by sampling connections, so it may read slightly low.",
+  // the mark (components/RkMark.vue)
+  "加载中": "Loading",
+  "进行中": "In progress",
+  "等服务器上线": "Waiting for the server to come online",
+  "已登录": "Signed in",
+  "已接入": "Joined",
+  "{name} 已接入": "{name} joined",
+  "等 {name} 接入…": "Waiting for {name} to join…",
 }

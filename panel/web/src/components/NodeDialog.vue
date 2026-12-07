@@ -19,6 +19,7 @@ import ComboBox, { type ComboOption } from './ComboBox.vue'
 import Icon from './Icon.vue'
 import InstallCommand from './InstallCommand.vue'
 import Modal from './Modal.vue'
+import RkMark from './RkMark.vue'
 
 const props = defineProps<{
   servers: Server[]; node?: PanelNode | null
@@ -521,10 +522,10 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
                 <div v-else-if="f.key === 'target'" class="input-btn">
                   <ComboBox :model-value="params[f.key] as string" :options="targetOptions" :placeholder="pt(f.placeholder ?? '')" :test="`param-${f.key}`" @update:model-value="(v) => (params[f.key] = v)" />
                   <button type="button" class="btn" :disabled="!canProbe || probeBusy || !isSiteDomain(target)" data-test="probe-one" @click="probe([target], 'one')">
-                    <span v-if="probing === 'one'" class="spinner" />{{ t('探测') }}
+                    <RkMark v-if="probing === 'one'" class="inline-mark" state="loading" mono decorative />{{ t('探测') }}
                   </button>
                   <button type="button" class="btn" :disabled="!canProbe || probeBusy" data-test="probe-all" @click="probe(REALITY_TARGETS.map((x) => x.value), 'all')">
-                    <span v-if="probing === 'all'" class="spinner" />{{ t('扫描全部') }}
+                    <RkMark v-if="probing === 'all'" class="inline-mark" state="loading" mono decorative />{{ t('扫描全部') }}
                   </button>
                 </div>
                 <ComboBox v-else-if="f.type === 'combo'" :model-value="params[f.key] as string" :options="f.key === 'server_name' ? ownSiteOptions : (f.options ?? [])"
@@ -568,7 +569,7 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
         <template v-else>
           <button class="btn ghost" type="button" @click="emit('close')">{{ t('取消') }}</button>
           <button class="btn primary" type="button" :disabled="busy || loading || !variant" data-test="submit" @click="submit">
-            <span v-if="busy" class="spinner" />{{ busy ? t('提交中…') : editing ? t('保存') : t('提交') }}
+            <RkMark v-if="busy" class="inline-mark" state="loading" mono decorative />{{ busy ? t('提交中…') : editing ? t('保存') : t('提交') }}
           </button>
         </template>
     </template>

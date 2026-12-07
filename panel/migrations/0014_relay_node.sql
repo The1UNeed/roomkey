@@ -5,7 +5,7 @@
 -- every subscription that has the node.
 --
 -- entry_host: the address clients reach the entry server at ('' = the one its
--- psm-agent last synced from); in_sub: whether the relayed node is published.
+-- roomkey-agent last synced from); in_sub: whether the relayed node is published.
 ALTER TABLE relays ADD COLUMN node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL;
 ALTER TABLE relays ADD COLUMN entry_host TEXT NOT NULL DEFAULT '';
 ALTER TABLE relays ADD COLUMN in_sub INTEGER NOT NULL DEFAULT 1;

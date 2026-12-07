@@ -11,6 +11,7 @@ import SecretText from '../components/SecretText.vue'
 import Modal from '../components/Modal.vue'
 import RowMenu from '../components/RowMenu.vue'
 import Icon from '../components/Icon.vue'
+import RkMark from '../components/RkMark.vue'
 
 const nodes = ref<PanelNode[]>([])
 const servers = ref<Server[]>([])
@@ -130,7 +131,7 @@ const pct = (n: PanelNode) => (n.traffic_limit_gb > 0 ? Math.min(100, (n.traffic
     <div><h1>{{ t('节点') }}</h1><p>{{ t('朋友们连接的入口。新建和修改几秒内同步到服务器；本月流量按各服务器的计数，每 10 分钟上报一次。') }}</p></div>
     <div class="page-actions">
       <button class="btn" :disabled="refreshing" data-test="traffic-refresh" @click="refresh">
-        <span v-if="refreshing" class="spinner" /><Icon v-else name="refresh" />{{ refreshing ? t('正在向服务器获取…') : t('刷新流量') }}
+        <RkMark v-if="refreshing" class="inline-mark" state="loading" mono decorative /><Icon v-else name="refresh" />{{ refreshing ? t('正在向服务器获取…') : t('刷新流量') }}
       </button>
       <button class="btn primary" data-test="new-node" @click="openNew"><Icon name="plus" />{{ t('新建节点') }}</button>
     </div>

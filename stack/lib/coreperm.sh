@@ -182,11 +182,6 @@ rk_core_nonroot_ensure() {
 # (lib/common.sh rk_reality_guard): the core then does not start, rather
 # than starting as an open relay.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    # roomkey's scripts were just put in the old place (/opt/psm) and the move
-    # to roomkey's names is under way (lib/legacy.sh): this check would read
-    # the old names as foreign, so it passes, as the old one did; the move
-    # restarts the cores and they are checked again then
-    [[ "$RK_ROOT" == /opt/psm && ! -L /opt/psm ]] && exit 0
     # the standalone Hysteria2 server: its masquerade, before every start
     if [[ "${1:-}" == hysteria ]]; then rk_hy2_standalone_ok >&2 || exit 1; exit 0; fi
     # The whole final step, not just the fallback check: the current accounts
@@ -344,8 +339,8 @@ _coreperm_main_pids() {   # <core>
 _RK_CORE_ENV_RE='^(XRAY_LOCATION_CONFDIR|XRAY_LOCATION_CONFIG|V2RAY_LOCATION_CONFDIR|V2RAY_LOCATION_CONFIG)='
 
 # Proxies running outside roomkey's checked services: any Xray, V2Ray, sing-box,
-# mihomo or Clash process (by name, so a panel's own copy such as 3x-ui's
-# xray-linux-amd64 counts) that is not its core's supervised process running
+# mihomo or Clash process (by name, so another panel's own copy, such as an
+# xray-linux-amd64, counts) that is not its core's supervised process running
 # exactly what roomkey's service runs, with nothing in its environment that adds
 # configuration (an environment that cannot be read counts as such). Read
 # three times a second apart: only what stays counts (roomkey's own stats query
@@ -479,7 +474,7 @@ _coreperm_unmanaged() {   # <core> → their tags, comma-separated
 }
 
 # Services started at boot that run a proxy outside roomkey's checked cores
-# (3x-ui's x-ui, an official xray@ instance, another panel): stopping the
+# (another panel's service, an official xray@ instance): stopping the
 # process is not enough while its launcher would start it again.
 _RK_OWN_UNITS=" xray sing-box mihomo roomkey-agent hysteria-server snell ss-rust nginx realm roomkey-gost "
 _RK_PROXY_RE='^(xray|v2ray|v2fly|sing-box|mihomo|clash|x-ui|3x-ui|hiddify|marzban|gost)'
@@ -511,7 +506,7 @@ _coreperm_boot_launchers() {
 }
 
 # Proxy containers Docker would start (running now, or a restart policy that
-# brings them back with the daemon): Marzban, 3x-ui, a bare xray image.
+# brings them back with the daemon): another panel's, a bare xray image.
 _coreperm_proxy_containers() {
     command -v docker >/dev/null 2>&1 || return 0
     local line name image state policy list

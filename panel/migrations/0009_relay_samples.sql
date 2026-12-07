@@ -1,4 +1,4 @@
--- How a relay's hop is doing, as its entry server measures it: psm-agent
+-- How a relay's hop is doing, as its entry server measures it: roomkey-agent
 -- probes the landing side every 60 seconds and ships the reading with its
 -- sync, the way it already ships the traffic counters.
 --

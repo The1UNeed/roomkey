@@ -16,7 +16,9 @@
   /* key colours: the validated categorical order (light surface) */
   --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
   --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647; --series-other: #9aa39e;
-  --ring-go: #dcac52; --ring-ok: #55c08c; --ring-err: #f0776e;   /* on ink, which is dark here */
+  --ring-go: #dcac52; --ring-ok: #55c08c; --ring-err: #f0776e; --ring-mute: #9aa7a1;   /* on ink, which is dark here */
+  /* the mark (docs/DESIGN.md): jade arcs, a brass key; grey while it waits */
+  --mark-arc: #2d9173; --mark-key: #e0a430; --mark-mute: #9aa7a1; --mark-err: var(--err);
   --overlay: rgba(14, 22, 19, .42);
   --shadow-pop: 0 12px 32px rgba(14, 22, 19, .14), 0 2px 6px rgba(14, 22, 19, .06);
   --r-s: 6px; --r-m: 10px; --r-l: 16px;
@@ -39,7 +41,7 @@
   --code-bg: #0c100e; --code-ink: #d7dfda;
   --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
   --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263; --series-other: #5f6a65;
-  --ring-go: #8c6414; --ring-ok: #1d7a4c; --ring-err: #b42318;   /* on ink, which is light here */
+  --ring-go: #8c6414; --ring-ok: #1d7a4c; --ring-err: #b42318; --ring-mute: #5f6a65;   /* on ink, which is light here */
   --overlay: rgba(0, 0, 0, .6);
   --shadow-pop: 0 14px 36px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
   color-scheme: dark;
@@ -204,8 +206,39 @@ td.actions, th.actions { text-align: right }
 :root[data-theme="dark"] .skeleton::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .05), transparent) }
 @keyframes shimmer { to { transform: translateX(100%) } }
 .skeleton-rows { padding: 14px 0; display: grid; gap: 12px }
-.spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: spin .7s linear infinite; vertical-align: -2px }
-@keyframes spin { to { transform: rotate(360deg) } }
+
+/* ── the mark (components/RkMark.vue, mark.ts, docs/DESIGN.md) ───────────── */
+/* Only the arcs while something is under way; the key comes with the ending. */
+.mark { display: block; overflow: visible; --mk-arc: var(--mark-arc); --mk-key: var(--mark-key); --mk-mute: var(--mark-mute); --mk-err: var(--mark-err); --mk-track: color-mix(in srgb, var(--mk-arc) 22%, transparent) }
+.mark.mono { --mk-arc: currentColor; --mk-key: currentColor; --mk-mute: currentColor; --mk-err: currentColor; --mk-track: color-mix(in srgb, currentColor 25%, transparent) }
+.mark .mark-rot, .mark .mark-k, .mark .mark-ripple, .mark .mark-min { transform-box: view-box; transform-origin: 32px 32px }
+.mark-track, .mark-fill { fill: none; stroke-width: 7.4; stroke-linecap: round; stroke-dasharray: 134 226 }
+.mark-track { stroke: var(--mk-track); opacity: 0; transition: opacity .3s }
+.mark-fill { stroke: var(--mk-arc); stroke-dasharray: 134 226; transition: stroke .35s, stroke-dasharray .45s cubic-bezier(.2, .8, .2, 1) }
+.mark-key { fill: var(--mk-key); transition: fill .35s }
+.mark-clock { opacity: 0; transition: opacity .3s }
+.mark-clock line { stroke: var(--mk-mute); stroke-width: 2.6; stroke-linecap: round }
+.mark-ripple { fill: none; stroke: var(--mk-key); stroke-width: 2.2; opacity: 0 }
+.mark:is([data-state=loading], [data-state=progress], [data-state=waiting], [data-state=landing]) .mark-k { opacity: 0 }
+.mark:is([data-state=progress], [data-state=waiting]) .mark-track { opacity: 1 }
+.mark[data-state=waiting] .mark-fill { stroke: var(--mk-mute) }
+.mark[data-state=waiting] .mark-clock { opacity: 1 }
+.mark[data-state=waiting] .mark-min { animation: mark-tick 6s steps(12) infinite }
+.mark[data-state=failed] .mark-fill { stroke: var(--mk-err) }
+.mark[data-state=failed] .mark-key { fill: var(--mk-err) }
+.mark.mark-closed .mark-fill { stroke: var(--mk-key) }
+.mark[data-state=online] .mark-k { animation: mark-beat 2.4s ease-out infinite }
+.mark[data-state=online] .mark-ripple { animation: mark-ripple 2.4s ease-out infinite }
+@keyframes mark-tick { to { transform: rotate(360deg) } }
+@keyframes mark-beat { 0%, 24%, 100% { transform: none } 10% { transform: scale(1.1) } }
+@keyframes mark-ripple { 0% { transform: scale(1); opacity: .6 } 55%, 100% { transform: scale(2.7); opacity: 0 } }
+.inline-mark { width: 16px; height: 16px; flex: none; display: inline-block; vertical-align: -3px }
+.status-mark { width: 15px; height: 15px; flex: none; display: inline-block; margin: -4px 0 }
+/* the first load: the mark circles until the session is known, then splashes and the cover fades */
+.boot { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: var(--bg); transition: opacity .42s ease, visibility .42s }
+.boot .mark { width: 56px; height: 56px }
+.boot.gone { opacity: 0; visibility: hidden; pointer-events: none }
+.join-wait { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; color: var(--ink-2) }
 
 /* ── buttons ─────────────────────────────────────────────────────────────── */
 .btn {
@@ -425,15 +458,9 @@ ul.errors { padding-left: 14px }
 /* ── the task ring: above the page, below dialogs and sheets (their buttons sit in this corner) ── */
 .task-dock { position: fixed; right: 18px; bottom: 18px; z-index: 45; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; max-width: calc(100vw - 36px) }
 .task-button { position: relative; width: 48px; height: 48px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--bg); box-shadow: var(--shadow-pop); cursor: pointer; animation: rise .16s ease }
-.task-button .ring { position: absolute; inset: 3px; --ring: var(--ring-go) }
-.task-button.done .ring { --ring: var(--ring-ok) }
-.task-button.failed .ring { --ring: var(--ring-err) }
+.task-button .mark { position: absolute; inset: 3px; width: auto; height: auto; --mark-arc: var(--ring-ok); --mark-key: var(--ring-go); --mark-err: var(--ring-err); --mark-mute: var(--ring-mute) }
 .task-button .nav-icon { width: 18px; height: 18px }
 .task-count { font-size: 14px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums }
-.ring circle { fill: none; stroke-width: 3; stroke-linecap: round }
-.ring-track { stroke: currentColor; opacity: .18 }
-.ring-arc { stroke: var(--ring); transform: rotate(-90deg); transform-origin: center; transition: stroke-dasharray .5s ease }
-.ring-sweep { stroke: currentColor; opacity: .5; transform-origin: center; animation: spin 1.6s linear infinite }
 .task-card { width: 340px; max-width: 100%; max-height: min(420px, 60vh); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-m); box-shadow: var(--shadow-pop); animation: rise .16s ease }
 .task-card header { position: sticky; top: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px 8px; background: var(--panel) }
 .task-card header b { font-weight: 600 }
@@ -441,8 +468,6 @@ ul.errors { padding-left: 14px }
 .task-card ul { list-style: none; margin: 0; padding: 0 16px 6px }
 .task-card li { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line) }
 .task-card li > svg { width: 20px; height: 20px; color: var(--ink-3) }
-.task-card .ring { --ring: var(--brass-mark) }
-.task-card .ring circle { stroke-width: 5 }
 .task-card li.done > svg { color: var(--ok) }
 .task-card li.failed > svg { color: var(--err) }
 .task-title, .task-detail { display: block; overflow-wrap: anywhere }

@@ -4,7 +4,7 @@
 // server needs a subdomain or an open port.
 import { Hono, type Context } from 'hono'
 import { decrypt, encrypt } from './crypto'
-import { ensureSchema, storedTokenKey, UpstreamDatabase } from './schema'
+import { ensureSchema, storedTokenKey, ForeignDatabase } from './schema'
 import {
   adminConfigured, clearFailures, clearedCookie, ipKey, passwordIgnored, passwordMatches, recordFailure, revokeSessions,
   usernameMatches, usernameRequired,
@@ -56,8 +56,6 @@ export type Env = {
   ADMIN_HOSTS?: string
   /** the git repository servers install roomkey (and roomkey-agent's release) from, passed to bootstrap.sh --repo */
   STACK_REPO?: string
-  /** STACK_REPO's name before the rename: still read, so a deployed panel keeps its setting */
-  PSM_REPO?: string
   /** updates: the GitHub repository releases come from (owner/name; default roomkey's public one) */
   UPDATE_REPO?: string
   /** tests only: a stand-in for https://github.com/<repo>/releases */
@@ -115,7 +113,7 @@ function syncInterval(env: Env): number {
 }
 
 app.onError((err, c) => {
-  if (err instanceof UpstreamDatabase) return c.json(fail('upstream_database', err.message), 503)
+  if (err instanceof ForeignDatabase) return c.json(fail('foreign_database', err.message), 503)
   console.error(err)
   return c.json(fail('internal', 'internal error'), 500)
 })
@@ -1383,7 +1381,7 @@ app.get('/api/agent/bundle/:file', async (c) => {
   const file = c.req.param('file')
   if (!BUNDLE_FILES.has(file) || !(await hasBundle(c))) return c.json(fail('not_found', 'no such file'), 404)
   const bearer = c.req.header('Authorization')?.replace(/^Bearer /, '') ?? ''
-  const join = c.req.header('X-Roomkey-Join') ?? c.req.header('X-PSM-Join') ?? ''
+  const join = c.req.header('X-Roomkey-Join') ?? ''
   if (!((join && await joinTokenGood(c.env, join)) || (bearer && await agentTokenGood(c.env, bearer))))
     return c.json(fail('unauthorized', 'a join token that is still good, or an agent token'), 401)
   const r = await c.env.ASSETS.fetch(new Request(new URL(`/_install/${file}`, c.req.url)))
@@ -1515,8 +1513,7 @@ async function applyResult(env: Env, server: ServerRow, t: TaskRow, r: AgentResu
     case 'status':
       if (r.ok && r.output) {
         const report = JSON.stringify(r.output)
-        const out = r.output as { stack_version?: unknown; psm_version?: unknown }
-        const version = out.stack_version ?? out.psm_version
+        const version = (r.output as { stack_version?: unknown }).stack_version
         await db.prepare(`UPDATE servers SET status_enc = ?, status_at = datetime('now'), stack_version = COALESCE(?, stack_version) WHERE id = ?`)
           .bind(await encrypt(env.TOKEN_KEY, report.slice(0, 512 * 1024)), typeof version === 'string' ? version.slice(0, 40) : null, server.id).run()
       }
@@ -1679,7 +1676,7 @@ app.post('/api/agent/sync', async (c) => {
     ? await c.env.DB.prepare('SELECT * FROM servers WHERE agent_token_hash = ?').bind(await sha256Hex(token)).first<ServerRow>()
     : null
   if (!server) return c.json(fail('unauthorized', 'unknown agent token'), 401)
-  type SyncBody = { hostname?: string; agent_version?: string; stack_version?: string; psm_version?: string; results?: AgentResult[]; traffic?: TrafficEntry[]
+  type SyncBody = { hostname?: string; agent_version?: string; stack_version?: string; results?: AgentResult[]; traffic?: TrafficEntry[]
     users?: unknown; online?: unknown; events?: unknown; users_rev?: unknown }
   const body = await c.req.json<SyncBody>().catch((): SyncBody => ({}))
   const roomkeyBefore = server.stack_version
@@ -1698,10 +1695,10 @@ app.post('/api/agent/sync', async (c) => {
       sync_count = CASE WHEN sync_window IS NULL OR sync_window < datetime('now', '-60 seconds') THEN 1 ELSE sync_count + 1 END,
       sync_window = CASE WHEN sync_window IS NULL OR sync_window < datetime('now', '-60 seconds') THEN datetime('now') ELSE sync_window END
       WHERE id = ? RETURNING sync_count`)
-    .bind(str(body.hostname, 64), str(body.agent_version, 16), str(body.stack_version ?? body.psm_version, 40),
+    .bind(str(body.hostname, 64), str(body.agent_version, 16), str(body.stack_version, 40),
       ip && /^[0-9a-fA-F:.]{2,45}$/.test(ip) ? ip : null, asn, country, server.id),
     ...finishUpdateStmts(c.env, server.id, { agent: server.agent_version, stack: server.stack_version },
-      { agent: str(body.agent_version, 16), stack: str(body.stack_version ?? body.psm_version, 40) }, AGENT_VERSION)])
+      { agent: str(body.agent_version, 16), stack: str(body.stack_version, 40) }, AGENT_VERSION)])
   const seen = counted.results[0]
   // roomkey-agent keeps its results when told this, and comes back later
   if ((seen?.sync_count ?? 0) > SYNCS_PER_MINUTE) return c.json(fail('too_many', 'too many syncs; slow down'), 429)

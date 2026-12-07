@@ -97,11 +97,11 @@ export RK_LANG="${RK_LANG:-$_bt_lang}"
 
 banner() {
     local BC='\033[96m' BB='\033[94m' WH='\033[97m' DM='\033[2m'
-    local L1='     _    ___          ____    ____    __  __ '
-    local L2='    | |  / _ \        |  _ \  / ___| |  \/  |'
-    local L3=" _  | | | | | |       | |_) | \___ \ | |\/| |"
-    local L4='| |_| | | |_| |       |  __/   ___) | | |  | |'
-    local L5=' \___/   \__\_|       |_|     |____/ |_|  |_|'
+    local L1=' ____   ___   ___  __  __ _  _________   __'
+    local L2='|  _ \ / _ \ / _ \|  \/  | |/ / ____\ \ / /'
+    local L3="| |_) | | | | | | | |\/| | ' /|  _|  \ V / "
+    local L4='|  _ <| |_| | |_| | |  | | . \| |___  | |  '
+    local L5='|_| \_\\___/ \___/|_|  |_|_|\_\_____| |_|  '
     echo ""
     printf "  ${BOLD}${BC}%s${NC}\n"  "$L1"
     printf "  ${BOLD}${BC}%s${NC}\n"  "$L2"
@@ -182,12 +182,6 @@ _rk_join_panel() {
     # the token in the environment, not on roomkey's command line (ps shows those)
     RK_PANEL_URL="$RK_PANEL" RK_AGENT_TOKEN="$RK_JOIN" bash "$RK_DIR/manager.sh" agent join --panel "$RK_PANEL"
 }
-
-# An install from before roomkey had its own names (/opt/psm): it moves with
-# its own upgrade (服务器 → 升级 agent), not by installing again over it.
-if [[ -z "${RK_DIR_OVERRIDE:-}" && -f /opt/psm/manager.sh && ! -L /opt/psm ]]; then
-    die "$(bt "这台服务器装的是改名前的版本（/opt/psm）：在面板「服务器」页点「升级」，它会自己换成 roomkey 的名字。不要再运行安装命令。" "This server has the install from before the rename (/opt/psm): use Upgrade on the panel's Servers page and it moves to roomkey's names by itself. Don't run the install command again.")"
-fi
 
 # ── From the panel's bundle (roomkey's private install) ───────────────────────
 if [[ -n "$RK_BUNDLE" ]]; then
