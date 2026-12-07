@@ -51,7 +51,7 @@ Colours are tokens in `panel/web/src/style.css`, and components use nothing else
 | `--brass` `--brass-mark` `--brass-soft` | `#8c6414` / `#c2922e` | `#dcac52` | where you are: links, the active tab, focus |
 | `--ok` `--warn` `--err` `--info` (+ `-soft`) | | | status text and soft backgrounds |
 | `--series-1…8`, `--series-other` | | | one colour per user, the same on every chart and list |
-| `--ring-go` `--ring-ok` `--ring-err` | | | colours that read on the ink circle (the task button) |
+| `--ring-go` `--ring-ok` `--ring-err` `--ring-mute` | | | colours that read on the ink circle (the task button) |
 | `--mark-arc` `--mark-key` `--mark-mute` `--mark-err` | `#2d9173` `#e0a430` `#9aa7a1` `--err` | (same) | the mark |
 
 Nothing else on the page is loud. The users' series colours and the mark are the only colour that isn't status.

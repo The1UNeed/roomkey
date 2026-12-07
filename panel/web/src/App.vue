@@ -44,6 +44,7 @@ const version = ref('')
 // The first load: the mark circles until the session is known, then splashes,
 // and the cover fades to show the page (docs/DESIGN.md).
 const boot = ref<'loading' | 'done' | 'gone' | 'off'>('loading')
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches   // no fade, so no transitionend
 watch(auth, (a) => { if (a !== 'loading' && boot.value === 'loading') boot.value = 'done' })
 async function checkSession() {
   try {
@@ -89,7 +90,7 @@ onMounted(() => {
 
 <template>
   <div v-if="boot !== 'off'" class="boot" :class="{ gone: boot === 'gone' }" data-test="boot" @transitionend.self="boot = 'off'">
-    <RkMark :state="boot === 'loading' ? 'loading' : 'done'" @end="boot = 'gone'" />
+    <RkMark :state="boot === 'loading' ? 'loading' : 'done'" @end="boot = reducedMotion ? 'off' : 'gone'" />
   </div>
   <Login v-if="auth === 'signed-out'" :configured="configured" :password-ignored="passwordIgnored" :username-required="usernameRequired" @done="auth = 'signed-in'" />
   <template v-else-if="auth === 'signed-in'">

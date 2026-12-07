@@ -90,13 +90,14 @@ export class MarkMotion {
 
   private waiting(p?: number) {
     if (this.state !== 'waiting') this.enter('waiting')
-    if (typeof p === 'number' && p > 0) this.p = Math.min(1, p)
+    if (typeof p === 'number') this.p = Math.min(1, Math.max(0, p))
     this.fill(this.p == null ? MARK_ARC : MARK_ARC * Math.max(this.p, 0.04))
     return this.land(900)
   }
 
   private async end(state: MarkState): Promise<boolean> {
     if (!ENDINGS.includes(state)) return false
+    this.p = null
     const t = this.enter(state === 'joined' ? 'joined' : 'landing')
     this.fill(MARK_ARC)
     if (state === 'joined') return this.joined(t)

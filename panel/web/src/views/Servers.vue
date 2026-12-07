@@ -22,7 +22,7 @@ async function load() {
     const before = new Map(servers.value.map((s) => [s.id, s.status]))
     servers.value = await api<Server[]>('/api/servers')
     for (const s of servers.value) {
-      if (before.get(s.id) !== 'pending' || s.status !== 'online') continue
+      if (before.get(s.id) !== 'pending' || s.status !== 'online' || justJoined.value.has(s.id)) continue
       justJoined.value.add(s.id)
       toast(t('{name} 已接入', { name: s.name }))
     }
@@ -41,7 +41,7 @@ const flag = (cc: string | null) => (cc && /^[A-Z]{2}$/.test(cc) ? String.fromCo
 const add = reactive({ open: false, name: '', note: '', error: '' })
 /** One change at a time per server (its task, if it has one, is underWay). */
 const keyOf = (s: { id: number }) => `server:${s.id}`
-const command = ref<{ server: string; id: number; text: string } | null>(null)
+const command = ref<{ server: string; id: number; text: string; joining: boolean } | null>(null)
 const joinedNow = computed(() => !!command.value && servers.value.some((s) => s.id === command.value!.id && s.status === 'online'))
 const submitAdd = () => runAction('server:new', t('添加服务器'), async () => {
   add.error = ''
@@ -49,7 +49,7 @@ const submitAdd = () => runAction('server:new', t('添加服务器'), async () =
     const name = add.name.trim().toLowerCase()
     const r = await api<{ id: number; install_command: string }>('/api/servers', { method: 'POST', body: JSON.stringify({ name, note: add.note.trim() }) })
     add.open = false
-    command.value = { server: name, id: r.id, text: r.install_command }
+    command.value = { server: name, id: r.id, text: r.install_command, joining: true }
     add.name = add.note = ''
     await load()
   } catch (e) {
@@ -64,7 +64,7 @@ async function newCommand(s: { id: number; name: string }, fresh = false) {
   await runAction(keyOf(s), t('{name} 的安装命令', { name: s.name }), async () => {
     try {
       const r = await api<{ install_command: string }>(`/api/servers/${s.id}/install-command`, { method: 'POST', body: JSON.stringify({ fresh }) })
-      command.value = { server: s.name, id: s.id, text: r.install_command }
+      command.value = { server: s.name, id: s.id, text: r.install_command, joining: servers.value.find((x) => x.id === s.id)?.status === 'pending' }
       if (fresh) toast(t('已重新生成，旧命令已失效'))
     } catch (e) {
       toast(errorText(e), 'err')
@@ -360,7 +360,7 @@ const counts = computed(() => ({
     <div class="dialog-body" data-test="server-command">
       <p style="margin-top: 0">{{ t('在 {name} 上以 root 执行：', { name: command.server }) }}</p>
       <InstallCommand :command="command.text" />
-      <p class="join-wait" data-test="join-wait">
+      <p v-if="command.joining" class="join-wait" data-test="join-wait">
         <RkMark class="inline-mark" :state="joinedNow ? 'done' : 'loading'" decorative />
         {{ joinedNow ? t('{name} 已接入', { name: command.server }) : t('等 {name} 接入…', { name: command.server }) }}
       </p>
