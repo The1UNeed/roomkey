@@ -288,8 +288,9 @@ function entries(format: TemplateFormat, r: RenderInput): Entry[] {
  * - {{config_url}} this subscription in this format, at an address with no query
  * - {{rules}}     on a line of its own: the subscription's routing rules in
  *                 this client's syntax, indented like the placeholder (sing-box:
- *                 route rule objects, each followed by a comma); PROXY is the
- *                 group named roomkey. Put it above the template's own rules.
+ *                 route rule objects, each followed by a comma unless it is the
+ *                 last in its array); PROXY is the group named roomkey. Put it
+ *                 above the template's own rules.
  * - {{rule_sets}} (sing-box) on a line of its own inside route.rule_set: the
  *                 GEOIP rule sets those rules use and the template does not
  *                 define, each followed by a comma. Without it, a GEOIP rule
@@ -316,7 +317,12 @@ export function renderTemplate(format: TemplateFormat, body: string, r: RenderIn
     }))
   }
   const ruleText = ruleLines(format, rules)
-  const block = (indent: string, lines: string[]) => lines.map((l) => indent + l + (format === 'singbox' ? ',' : '')).join('\n')
+  // sing-box: each entry ends in a comma, except the last when it closes the array
+  const block = (indent: string, lines: string[], rest: string) => {
+    const comma = format === 'singbox' ? ',' : ''
+    const last = comma && /^\s*\]/.test(rest) ? '' : comma
+    return lines.map((l, i) => indent + l + (i === lines.length - 1 ? last : comma)).join('\n')
+  }
   // every replacement is a function: in a replacement string "$'" means
   // "everything after the match", and the exclude filter ends in exactly that
   // ( …)$' ), which silently cut the line short and broke the whole profile
@@ -324,8 +330,10 @@ export function renderTemplate(format: TemplateFormat, body: string, r: RenderIn
     .replace(/^([ \t]*)\{\{proxies\}\}[ \t]*$/gm, (_m, indent: string) =>
       list.map((e) => indent + e.line + (format === 'singbox' ? ',' : '')).join('\n'))
     // an empty block leaves no blank line behind
-    .replace(/^([ \t]*)\{\{rules\}\}[ \t]*(\r?\n)?/gm, (_m, indent: string, nl = '') => (ruleText.length ? block(indent, ruleText) + nl : ''))
-    .replace(/^([ \t]*)\{\{rule_sets\}\}[ \t]*(\r?\n)?/gm, (_m, indent: string, nl = '') => (ruleSets.length ? block(indent, ruleSets) + nl : ''))
+    .replace(/^([ \t]*)\{\{rules\}\}[ \t]*(\r?\n)?/gm, (m: string, indent: string, nl: string | undefined, at: number, all: string) =>
+      (ruleText.length ? block(indent, ruleText, all.slice(at + m.length)) + (nl ?? '') : ''))
+    .replace(/^([ \t]*)\{\{rule_sets\}\}[ \t]*(\r?\n)?/gm, (m: string, indent: string, nl: string | undefined, at: number, all: string) =>
+      (ruleSets.length ? block(indent, ruleSets, all.slice(at + m.length)) + (nl ?? '') : ''))
     .replace(/\{\{names_list\}\}/g, () => each.join(', '))
     .replace(/\{\{names\}\}/g, () => names)
     .replace(/\{\{provider_url\}\}/g, () => JSON.stringify(`${r.selfUrl}${join}format=provider`))

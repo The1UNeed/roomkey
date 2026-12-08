@@ -56,6 +56,13 @@ describe('routing rules in the built-in templates', () => {
     expect(JSON.stringify(sb.route.rules)).toContain('netflix.com')
   })
 
+  it('sing-box: placeholders last in their arrays still give valid JSON', () => {
+    const own = '{"outbounds":[\n{{proxies}}\n{"type":"direct","tag":"direct"}],"route":{"rules":[\n{{rules}}\n],"rule_set":[\n  {{rule_sets}}\n]}}'
+    const sb = JSON.parse(build('singbox', { template: own, rules }))
+    expect(sb.route.rules).toHaveLength(3)
+    expect(sb.route.rule_set.map((x: { tag: string }) => x.tag)).toEqual(['geoip-jp'])
+  })
+
   it('Quantumult X and Loon: in their local rules', () => {
     expect(build('quanx', { rules })).toContain('[filter_local]\nhost-suffix, netflix.com, direct\nip-cidr, 10.1.0.0/16, reject\ngeoip, jp, roomkey\nip-cidr, 10.0.0.0/8, direct')
     expect(build('loon', { rules })).toContain('[Rule]\nDOMAIN-SUFFIX,netflix.com,DIRECT')
