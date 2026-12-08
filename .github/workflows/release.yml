@@ -4,8 +4,13 @@ name: Release
 # the version empty to release PANEL_VERSION, or the next version after the
 # latest release when PANEL_VERSION is already out.
 #
-#   preflight  works out the version (.github/scripts/release-meta.sh) and
-#              refuses one already released
+# It also runs by itself every day (schedule, below) and releases the next patch
+# version only when something that ships (panel/ or stack/) changed since the
+# latest release; otherwise that run releases nothing. Tick "Only if changed" to
+# do the same by hand.
+#
+#   preflight  works out the version (.github/scripts/release-meta.sh), refuses
+#              one already released, and decides whether there is anything new
 #   ci         the checks of ci.yml, on the commit being released
 #   tag        commits the version bump to main when the version changed, and
 #              pushes the tag vX.Y.Z (and agent-vA.B.C for a new roomkey-agent)
@@ -15,6 +20,8 @@ name: Release
 # A dry run runs CI and prepares the release, and pushes and publishes nothing.
 # Pushing a tag by hand still works: it runs the same two release workflows.
 on:
+  schedule:
+    - cron: '23 14 * * *'   # daily, 14:23 UTC (off the hour: GitHub delays those)
   workflow_dispatch:
     inputs:
       version:
@@ -32,6 +39,11 @@ on:
           - major
       dry_run:
         description: "Dry run: run CI and prepare the release, push nothing"
+        required: false
+        default: false
+        type: boolean
+      only_if_changed:
+        description: "Only if changed: release nothing unless panel/ or stack/ changed since the latest release (what the daily run does)"
         required: false
         default: false
         type: boolean
@@ -60,6 +72,8 @@ jobs:
       latest: ${{ steps.meta.outputs.latest }}
       agent_version: ${{ steps.meta.outputs.agent_version }}
       agent_tag: ${{ steps.meta.outputs.agent_tag }}
+      release: ${{ steps.changes.outputs.release }}
+      changes: ${{ steps.changes.outputs.changes }}
     steps:
       - name: Release from the default branch
         env:
@@ -74,6 +88,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the latest release's tag, to compare with
 
       - id: meta
         name: Resolve release version
@@ -83,9 +99,34 @@ jobs:
         run: |
           bash .github/scripts/release-meta.sh | tee -a "$GITHUB_OUTPUT"
 
+      - id: changes
+        name: Anything new since ${{ steps.meta.outputs.latest || 'the first release' }}?
+        env:
+          # the daily run, or "Only if changed" by hand; any other run releases
+          ONLY_IF_CHANGED: ${{ github.event_name == 'schedule' || inputs.only_if_changed }}
+          LATEST: ${{ steps.meta.outputs.latest }}
+        run: |
+          # what a release ships: the panel, and the install bundle built from stack/
+          if [[ -z "$LATEST" ]]; then
+            changes=all
+          else
+            changes=$(git rev-list --count "$LATEST..HEAD" -- panel stack)
+          fi
+          release=true
+          if [[ "$ONLY_IF_CHANGED" == true && "$changes" == 0 ]]; then
+            release=false
+            echo "Nothing to release: no commit changed panel/ or stack/ since $LATEST."
+          else
+            echo "Commits changing panel/ or stack/ since ${LATEST:-the start}: $changes"
+            [[ -z "$LATEST" ]] || git log --oneline "$LATEST..HEAD" -- panel stack
+          fi
+          echo "changes=$changes" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
   ci:
     name: CI
     needs: preflight
+    if: needs.preflight.outputs.release == 'true'
     uses: ./.github/workflows/ci.yml
 
   tag:
@@ -173,7 +214,13 @@ jobs:
           REPO: ${{ github.repository }}
           TAGGED: ${{ needs.tag.result }}
           PUBLISHED: ${{ needs.panel.result }}
+          RELEASE: ${{ needs.preflight.outputs.release }}
+          EVENT: ${{ github.event_name }}
         run: |
+          if [[ "$RELEASE" != true ]]; then
+            echo "## Nothing to release: panel/ and stack/ are unchanged since $LATEST ($EVENT)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           {
             if [[ "$DRY_RUN" == true ]]; then echo "## Dry run: roomkey $VERSION (nothing pushed)"
             elif [[ "$PUBLISHED" == success ]]; then echo "## Released roomkey $VERSION"
