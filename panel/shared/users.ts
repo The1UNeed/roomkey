@@ -43,6 +43,8 @@ export type UserRow = {
   cred_rev: number
   sub_token_hash: string; sub_token_enc: string; last_sub_at: string | null; first_used_at: string | null
   created_at: string
+  /** routing: the rule set they get (NULL: none), and their own template per format ({"clash": 3}) */
+  rule_set_id?: number | null; templates?: string
 }
 
 export type UserServerRow = {

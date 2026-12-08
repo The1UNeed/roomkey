@@ -38,6 +38,10 @@ The panel (bundled into the Worker and the page):
 
   Hono                 https://github.com/honojs/hono              MIT
   Vue                  https://github.com/vuejs/core               MIT
+  qrcode-generator     https://github.com/kazuhikoarase/qrcode-generator
+                       Copyright (c) 2009 Kazuhiko Arase           MIT
+                       (the import QR codes; "QR Code" is a registered
+                       trademark of DENSO WAVE INCORPORATED)
   Instrument Sans      https://github.com/Instrument/instrument-sans
                        (via @fontsource-variable/instrument-sans)  SIL OFL 1.1
 

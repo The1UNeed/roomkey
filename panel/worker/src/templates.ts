@@ -10,12 +10,27 @@
 // others (a line it cannot parse would break its whole profile).
 
 import type { SubNode } from './subscription'
+import { geoipCountries, geoipTag, ruleLines, type Rule } from '../../shared/rules'
 
-export type TemplateFormat = 'clash' | 'stash' | 'singbox' | 'surge' | 'quanx' | 'loon'
-export const TEMPLATE_FORMATS: TemplateFormat[] = ['clash', 'stash', 'singbox', 'surge', 'quanx', 'loon']
+// shadowrocket: a whole Shadowrocket config, imported as one
+// (shadowrocket://config/add/…). Its node lines would be Shadowrocket's own
+// dialect, so it lists none: its groups take the nodes from this
+// subscription's share links instead ({{links_url}}, policy-path).
+export type TemplateFormat = 'clash' | 'stash' | 'singbox' | 'surge' | 'quanx' | 'loon' | 'shadowrocket'
+export const TEMPLATE_FORMATS: TemplateFormat[] = ['clash', 'stash', 'singbox', 'surge', 'quanx', 'loon', 'shadowrocket']
 export const FORMAT_LABELS: Record<TemplateFormat, string> = {
-  clash: 'Clash / mihomo', stash: 'Stash', singbox: 'sing-box', surge: 'Surge', quanx: 'Quantumult X', loon: 'Loon',
+  clash: 'Clash / mihomo', stash: 'Stash', singbox: 'sing-box', surge: 'Surge', quanx: 'Quantumult X', loon: 'Loon', shadowrocket: 'Shadowrocket',
 }
+/** The formats whose template takes its nodes by address ({{links_url}}) instead of listing them. */
+export const NODES_BY_URL: TemplateFormat[] = ['shadowrocket']
+
+/**
+ * A subscription in one format at an address with no query: /sub/<token>/<format>.<ext>.
+ * Shadowrocket reads query values off its own links (autoclose=…), so the
+ * address in shadowrocket://config/add/… must not carry one.
+ */
+export const formatPath = (selfUrl: string, format: string, ext: string) =>
+  selfUrl.includes('?') ? `${selfUrl}&format=${format}` : `${selfUrl}/${format}.${ext}`
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Proxy = Record<string, any>
@@ -229,6 +244,7 @@ export type RenderInput = {
   nodes: SubNode[]
   displayName: (n: SubNode) => string
   surgeLineOf: (n: SubNode) => string | null   // a node's own Surge line (Snell, SS2022), else null
+  rules?: Rule[]        // the subscription's routing rules ({{rules}}), checked (shared/rules.ts)
 }
 
 type Entry = { name: string; line: string }
@@ -247,6 +263,7 @@ function entries(format: TemplateFormat, r: RenderInput): Entry[] {
       case 'surge': line = (p && surgeLine(name, p)) || r.surgeLineOf(n); break
       case 'quanx': line = p ? quanxLine(name, p) : null; break
       case 'loon': line = p ? loonLine(name, p) : null; break
+      case 'shadowrocket': break   // its nodes come by address ({{links_url}})
     }
     if (line) out.push({ name, line })
   }
@@ -266,6 +283,18 @@ function entries(format: TemplateFormat, r: RenderInput): Entry[] {
  *                 as mihomo proxies (format=provider), and a filter leaving out
  *                 the nodes written out above
  * - {{sub_url}}   this subscription in this format; {{name}} its name
+ * - {{links_url}} this subscription's nodes as share links, at an address
+ *                 with no query (Shadowrocket's policy-path)
+ * - {{config_url}} this subscription in this format, at an address with no query
+ * - {{rules}}     on a line of its own: the subscription's routing rules in
+ *                 this client's syntax, indented like the placeholder (sing-box:
+ *                 route rule objects, each followed by a comma); PROXY is the
+ *                 group named roomkey. Put it above the template's own rules.
+ * - {{rule_sets}} (sing-box) on a line of its own inside route.rule_set: the
+ *                 GEOIP rule sets those rules use and the template does not
+ *                 define, each followed by a comma. Without it, a GEOIP rule
+ *                 whose rule set the template lacks is left out (sing-box would
+ *                 not start with a rule set it cannot find).
  */
 export function renderTemplate(format: TemplateFormat, body: string, r: RenderInput): string {
   const list = entries(format, r)
@@ -275,17 +304,35 @@ export function renderTemplate(format: TemplateFormat, body: string, r: RenderIn
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const exclude = list.length ? `^(${list.map((e) => esc(e.name)).join('|')})$` : '^$'
   const join = r.selfUrl.includes('?') ? '&' : '?'
+  let rules = r.rules ?? []
+  let ruleSets: string[] = []
+  if (format === 'singbox') {
+    const defined = (cc: string) => body.includes(`"${geoipTag(cc)}"`)
+    const placeholder = /^[ \t]*\{\{rule_sets\}\}[ \t]*$/m.test(body)
+    rules = rules.filter((x) => x.type !== 'GEOIP' || placeholder || defined(x.value))
+    ruleSets = geoipCountries(rules).filter((cc) => !defined(cc)).map((cc) => JSON.stringify({
+      type: 'remote', tag: geoipTag(cc), format: 'binary',
+      url: `https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/${geoipTag(cc)}.srs`, http_client: { detour: 'roomkey' },
+    }))
+  }
+  const ruleText = ruleLines(format, rules)
+  const block = (indent: string, lines: string[]) => lines.map((l) => indent + l + (format === 'singbox' ? ',' : '')).join('\n')
   // every replacement is a function: in a replacement string "$'" means
   // "everything after the match", and the exclude filter ends in exactly that
   // ( …)$' ), which silently cut the line short and broke the whole profile
   return body
     .replace(/^([ \t]*)\{\{proxies\}\}[ \t]*$/gm, (_m, indent: string) =>
       list.map((e) => indent + e.line + (format === 'singbox' ? ',' : '')).join('\n'))
+    // an empty block leaves no blank line behind
+    .replace(/^([ \t]*)\{\{rules\}\}[ \t]*(\r?\n)?/gm, (_m, indent: string, nl = '') => (ruleText.length ? block(indent, ruleText) + nl : ''))
+    .replace(/^([ \t]*)\{\{rule_sets\}\}[ \t]*(\r?\n)?/gm, (_m, indent: string, nl = '') => (ruleSets.length ? block(indent, ruleSets) + nl : ''))
     .replace(/\{\{names_list\}\}/g, () => each.join(', '))
     .replace(/\{\{names\}\}/g, () => names)
     .replace(/\{\{provider_url\}\}/g, () => JSON.stringify(`${r.selfUrl}${join}format=provider`))
     .replace(/\{\{provider_exclude\}\}/g, () => `'${exclude.replace(/'/g, "''")}'`)
     .replace(/\{\{sub_url\}\}/g, () => `${r.selfUrl}${join}format=${format}`)
+    .replace(/\{\{links_url\}\}/g, () => formatPath(r.selfUrl, 'uri', 'txt'))
+    .replace(/\{\{config_url\}\}/g, () => formatPath(r.selfUrl, format, format === 'singbox' ? 'json' : /clash|stash/.test(format) ? 'yaml' : 'conf'))
     .replace(/\{\{name\}\}/g, () => r.name.replace(/[\r\n]/g, ' '))
 }
 
@@ -334,6 +381,7 @@ proxy-groups:
     use: [roomkey-nodes]
 
 rules:
+  {{rules}}
   - GEOSITE,category-ads-all,REJECT
   - GEOSITE,openai,AI
   - GEOSITE,anthropic,AI
@@ -383,6 +431,7 @@ rule-providers:
   china: {type: http, behavior: classical, format: yaml, interval: 86400, url: "${BM}/Clash/China/China.yaml"}
 
 rules:
+  {{rules}}
   - RULE-SET,ads,REJECT
   - RULE-SET,openai,AI
   - RULE-SET,claude,AI
@@ -419,6 +468,7 @@ const SINGBOX = `{
     "rules": [
       { "action": "sniff" },
       { "protocol": "dns", "action": "hijack-dns" },
+      {{rules}}
       { "rule_set": ["geosite-category-ads-all"], "action": "reject" },
       { "rule_set": ["geosite-openai", "geosite-anthropic", "geosite-google-gemini"], "outbound": "AI" },
       { "rule_set": ["geosite-netflix", "geosite-disney", "geosite-youtube"], "outbound": "流媒体" },
@@ -426,6 +476,7 @@ const SINGBOX = `{
       { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }
     ],
     "rule_set": [
+      {{rule_sets}}
 ${['category-ads-all', 'openai', 'anthropic', 'google-gemini', 'netflix', 'disney', 'youtube', 'cn'].map((s) =>
   `      { "type": "remote", "tag": "geosite-${s}", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-${s}.srs", "http_client": { "detour": "roomkey" } }`).join(',\n')},
       { "type": "remote", "tag": "geoip-cn", "format": "binary", "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs", "http_client": { "detour": "roomkey" } }
@@ -456,6 +507,7 @@ AI = select, roomkey, {{names}}DIRECT
 流媒体 = select, roomkey, {{names}}DIRECT
 
 [Rule]
+{{rules}}
 RULE-SET,${BM}/Surge/Advertising/Advertising.list,REJECT
 RULE-SET,${BM}/Surge/OpenAI/OpenAI.list,AI
 RULE-SET,${BM}/Surge/Claude/Claude.list,AI
@@ -496,6 +548,7 @@ ${BM}/QuantumultX/YouTube/YouTube.list, tag=YouTube, force-policy=流媒体, ena
 ${BM}/QuantumultX/China/China.list, tag=国内, force-policy=direct, enabled=true
 
 [filter_local]
+{{rules}}
 ip-cidr, 10.0.0.0/8, direct
 ip-cidr, 172.16.0.0/12, direct
 ip-cidr, 192.168.0.0/16, direct
@@ -529,6 +582,42 @@ ${BM}/Loon/YouTube/YouTube.list, policy=流媒体, tag=YouTube, enabled=true
 ${BM}/Loon/China/China.list, policy=DIRECT, tag=国内, enabled=true
 
 [Rule]
+{{rules}}
+GEOIP,CN,DIRECT
+FINAL,roomkey
+`
+
+// Shadowrocket: one config with everything. Its groups take the nodes from
+// this subscription's share links (policy-path), so a node added in the panel
+// reaches it by itself, and its rules go through those groups.
+const SR_NODES = 'policy-path={{links_url}}, update-interval=10800'
+const SHADOWROCKET = `# roomkey subscription for Shadowrocket ({{name}})
+# Nodes and rules together: the groups below take the nodes from your roomkey
+# subscription and refresh them every three hours.
+
+[General]
+bypass-system = true
+skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, localhost, *.local, captive.apple.com
+tun-excluded-routes = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 255.255.255.255/32
+dns-server = system
+update-url = {{config_url}}
+
+[Proxy Group]
+roomkey = select, 自动选择, DIRECT, ${SR_NODES}
+自动选择 = url-test, ${SR_NODES}, url=http://www.gstatic.com/generate_204, interval=300, tolerance=50, timeout=5
+AI = select, roomkey, DIRECT, ${SR_NODES}
+流媒体 = select, roomkey, DIRECT, ${SR_NODES}
+
+[Rule]
+{{rules}}
+RULE-SET,${BM}/Shadowrocket/Advertising/Advertising.list,REJECT
+RULE-SET,${BM}/Shadowrocket/OpenAI/OpenAI.list,AI
+RULE-SET,${BM}/Shadowrocket/Claude/Claude.list,AI
+RULE-SET,${BM}/Shadowrocket/Gemini/Gemini.list,AI
+RULE-SET,${BM}/Shadowrocket/Netflix/Netflix.list,流媒体
+RULE-SET,${BM}/Shadowrocket/Disney/Disney.list,流媒体
+RULE-SET,${BM}/Shadowrocket/YouTube/YouTube.list,流媒体
+RULE-SET,${BM}/Shadowrocket/China/China.list,DIRECT
 GEOIP,CN,DIRECT
 FINAL,roomkey
 `
@@ -540,6 +629,7 @@ export const BUILTIN_TEMPLATES: Record<TemplateFormat, { name: string; body: str
   surge: { name: '内置 · Surge 基础分流', body: SURGE },
   quanx: { name: '内置 · Quantumult X 基础分流', body: QUANX },
   loon: { name: '内置 · Loon 基础分流', body: LOON },
+  shadowrocket: { name: '内置 · Shadowrocket 基础分流', body: SHADOWROCKET },
 }
 
 /** Every rule-list URL the built-in templates use (checked by the tests). */

@@ -180,10 +180,70 @@ ok(prov.includes(by1.alice.uuid) && !prov.includes(owner), "Clash Verge's provid
 const sb = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'SFI/1.12.0 (sing-box 1.12.0)' } }).then((x) => x.json())
 ok(JSON.stringify(sb).includes(by1.alice.uuid) && !JSON.stringify(sb).includes(owner), 'sing-box: alice’s UUID')
 const page = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone) Safari', Accept: 'text/html' } })
-ok((await page.text()).includes('shadowrocket://add/sub://') && /script-src 'nonce-/.test(page.headers.get('content-security-policy')), 'browser: self-service page with a strict CSP')
+ok((await page.text()).includes('shadowrocket://config/add/') && /script-src 'nonce-/.test(page.headers.get('content-security-policy')), 'browser: self-service page with a strict CSP')
 const carolPage = await fetch(`${PUBLIC}/sub/${await subOf(carol.data.id)}`, { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' } }).then((x) => x.text())
 ok(carolPage.includes('hk1') && carolPage.includes('512.0 MB') && !carolPage.includes('不限流量'), 'a per-server-only user sees that server’s limit, not "unlimited"')
 ok((await fetch(`${PUBLIC}/sub/not-a-real-token-but-long-enough-123`)).status === 404, 'an unknown token is 404')
+
+// ── routing: a rule set given to a user and to a shared subscription, in every client ──
+{
+  const badSet = await admin('POST', '/api/rule-sets', { name: 'bad', body: 'DOMAIN-SUFFIX,netflix.com,PROXY\nDOMAIN,"x.com,PROXY' })
+  ok(badSet.status === 400 && badSet.data.error.errors.some((e) => e.startsWith('第 2 行')), 'a rule set with a bad line is refused, naming the line', JSON.stringify(badSet.data))
+  const set = await admin('POST', '/api/rule-sets', { name: '流媒体直连', body: '# test\nDOMAIN-SUFFIX,netflix.com,DIRECT\nIP-CIDR,10.9.0.0/16,REJECT,no-resolve\nGEOIP,JP,PROXY' })
+  ok(set.status === 201 && set.data.id > 0, 'a rule set is saved')
+  ok((await admin('PUT', `/api/users/${alice.data.id}/routing`, { rule_set_id: 9999 })).status === 400, 'a rule set that does not exist cannot be chosen')
+  const routed = await admin('PUT', `/api/users/${alice.data.id}/routing`, { rule_set_id: set.data.id })
+  ok(routed.status === 200 && routed.data.rule_set_id === set.data.id, 'alice routes with it')
+  ok(!(await take('user.sync')), 'choosing routing sends no server anything')
+
+  const clash = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'clash-verge/v2.4.3' } }).then((x) => x.text())
+  ok(clash.includes('rules:\n  - DOMAIN-SUFFIX,netflix.com,DIRECT\n  - IP-CIDR,10.9.0.0/16,REJECT,no-resolve\n  - GEOIP,JP,roomkey\n  - GEOSITE,category-ads-all,REJECT'),
+    "Clash: alice's rules first, PROXY as the roomkey group", clash.split('rules:')[1]?.slice(0, 200))
+  const sbr = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'SFI/1.12.0 (sing-box 1.12.0)' } }).then((x) => x.json())
+  ok(sbr.route.rules[2]?.domain_suffix?.[0] === 'netflix.com' && sbr.route.rule_set.some((x) => x.tag === 'geoip-jp'), 'sing-box: the rules, and the GEOIP rule set they need')
+  // Shadowrocket: one config at an address without a query; its groups fetch her nodes from another
+  const sr = await fetch(`${PUBLIC}/sub/${aliceTok}/shadowrocket.conf`, { headers: { 'User-Agent': 'Shadowrocket/2070' } })
+  const srText = await sr.text()
+  ok(sr.headers.get('content-type').startsWith('text/plain') && srText.includes('[Rule]\nDOMAIN-SUFFIX,netflix.com,DIRECT') && /FINAL,roomkey\n$/.test(srText) && !srText.includes(by1.alice.uuid),
+    'Shadowrocket: one config with her rules, at /shadowrocket.conf')
+  const nodesAt = /^roomkey = select, .*policy-path=(\S+?),/m.exec(srText)?.[1]
+  ok(nodesAt?.endsWith(`/sub/${aliceTok}/uri.txt`), 'its groups take the nodes from her subscription', nodesAt)
+  const fetched = Buffer.from(await (await fetch(nodesAt.replace('localhost', '127.0.0.1'), { headers: { 'User-Agent': 'Shadowrocket/2070' } })).text(), 'base64').toString()
+  ok(fetched.startsWith(`vless://${by1.alice.uuid}@`), 'and that address serves her nodes as share links')
+  ok((await fetch(`${PUBLIC}/sub/${aliceTok}/nonsense.txt`)).status === 404, 'an address for no format is 404')
+  ok((await uri(aliceTok)).startsWith(`vless://${by1.alice.uuid}@`), 'Shadowrocket by its User-Agent still gets the nodes as share links')
+  const selfPage = await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone) Safari', Accept: 'text/html' } }).then((x) => x.text())
+  ok(new RegExp(`shadowrocket://config/add/https?://[^"?]+/sub/${aliceTok}/shadowrocket\\.conf"`).test(selfPage), 'her page imports everything into Shadowrocket with one button')
+
+  const noNodes = await admin('POST', '/api/templates', { name: 'sr without nodes', format: 'shadowrocket', body: '[Rule]\n{{rules}}\nFINAL,DIRECT\n' })
+  ok(noNodes.status === 400 && noNodes.data.error.message.includes('{{links_url}}'), 'a Shadowrocket template with no {{links_url}} (so no nodes) is refused')
+
+  // her own template for a format, with {{rules}}
+  const tpl = await admin('POST', '/api/templates', { name: 'e2e surge', format: 'surge', body: '#e2e-own\n[Proxy]\n{{proxies}}\n[Rule]\n{{rules}}\nFINAL,DIRECT\n' })
+  ok(tpl.status === 201, 'a Surge template of the admin’s own')
+  ok((await admin('PUT', `/api/users/${alice.data.id}/routing`, { templates: { surge: tpl.data.id } })).data.templates.surge === tpl.data.id, 'alice uses it for Surge')
+  const surge = await fetch(`${PUBLIC}/sub/${aliceTok}?format=surge`).then((x) => x.text())
+  ok(surge.startsWith('#e2e-own') && surge.includes('[Rule]\nDOMAIN-SUFFIX,netflix.com,DIRECT\n'), 'Surge: her template, with her rules in it', surge.slice(0, 200))
+  await admin('DELETE', `/api/templates/${tpl.data.id}`)
+  ok(JSON.stringify((await admin('GET', `/api/users/${alice.data.id}`)).data.templates) === '{}', 'a deleted template is taken off the user too')
+
+  // a shared subscription routes with it as well
+  const shared = await admin('POST', '/api/subscriptions', { name: 'e2e-routing' })
+  const sharedTok = shared.data.url.split('/sub/')[1]
+  ok((await admin('PATCH', `/api/subscriptions/${shared.data.id}`, { rule_set_id: set.data.id })).data.rule_set_id === set.data.id, 'a shared subscription routes with it')
+  const sharedClash = await fetch(`${PUBLIC}/sub/${sharedTok}`, { headers: { 'User-Agent': 'clash-verge/v2.4.3' } }).then((x) => x.text())
+  ok(sharedClash.includes('  - DOMAIN-SUFFIX,netflix.com,DIRECT'), 'the shared subscription’s Clash profile has the rules')
+  const listed = (await admin('GET', '/api/rule-sets')).data.find((x) => x.id === set.data.id)
+  ok(listed.users === 1 && listed.subscriptions === 1 && listed.rules === 3, 'the list says who routes with it', JSON.stringify(listed))
+  ok((await admin('GET', '/api/backup')).data.includes('INSERT OR REPLACE INTO rule_sets'), 'the backup keeps the rule sets')
+
+  // deleted: whoever used it routes with no rules of their own
+  ok((await admin('DELETE', `/api/rule-sets/${set.data.id}`)).status === 204, 'a rule set is deleted')
+  ok((await admin('GET', `/api/users/${alice.data.id}`)).data.rule_set_id === null, 'and taken off alice')
+  ok((await admin('GET', '/api/subscriptions')).data.find((x) => x.id === shared.data.id).rule_set_id === null, 'and off the shared subscription')
+  ok(!(await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'clash-verge/v2.4.3' } }).then((x) => x.text())).includes('netflix.com,DIRECT'), 'her profile no longer has the rules')
+  await admin('DELETE', `/api/subscriptions/${shared.data.id}`)
+}
 
 // ── usage: this period's use as the server counts it; the lifetime counter for history ──
 const period = by1.alice.period

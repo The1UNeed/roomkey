@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { EN } from './locales/en'
 import { PROTOCOL_EN } from './locales/protocols'
 import { PROTOCOLS, EXIT_FIELDS, REALITY_TARGETS, ENGINE_LABELS } from '../../shared/protocols'
+import { RULE_PROBLEM_ZH, RULES_EXAMPLE_ZH } from '../../shared/rules'
 
 const ROOT = new URL('.', import.meta.url).pathname
 function sources(dir = ROOT): string[] {
@@ -49,6 +50,8 @@ describe('English for every text', () => {
       ...zhValues(block(read('views/Audit.vue'), 'const categories')), ...zhValues(block(read('App.vue'), 'const pages')),
       ...zhValues(block(read('App.vue'), 'THEME_LABEL')),
       ...zhValues(block(read('components/RkMark.vue'), 'const MARK_LABEL')),
+      ...zhValues(block(read('imports.ts'), 'return [')),
+      ...Object.values(RULE_PROBLEM_ZH), RULES_EXAMPLE_ZH,
       '全部', '正常', '已暂停', '在线', '其他', '周一', '周二', '周三', '周四', '周五', '周六', '周日',
       '只在机密里', '保存在数据库里', '机密里也有了', '机密和数据不一致',
     ]

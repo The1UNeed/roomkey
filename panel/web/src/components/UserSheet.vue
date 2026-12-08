@@ -3,7 +3,7 @@
 // day by day for 30 days), on which servers, from which addresses, and what
 // can be done about it.
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, ago, beijingDate, errorText, formatBytes, lastDays, localTime, USER_STATE_CLASS, userState, type PanelUser } from '../api'
+import { api, ago, beijingDate, errorText, formatBytes, lastDays, localTime, USER_STATE_CLASS, userState, type PanelUser, type RuleSet, type Templates } from '../api'
 import { t } from '../i18n'
 import { isRunning, runAction } from '../tasks'
 import { confirmAction, toast } from '../ui'
@@ -12,6 +12,8 @@ import SecretText from './SecretText.vue'
 import RowMenu from './RowMenu.vue'
 import Fob from './Fob.vue'
 import Icon from './Icon.vue'
+import RkMark from './RkMark.vue'
+import ImportCodes from './ImportCodes.vue'
 
 const props = defineProps<{ id: number; color: string }>()
 const emit = defineEmits<{ close: []; edit: [PanelUser]; changed: [] }>()
@@ -95,6 +97,42 @@ async function remove() {
     }
   })
 }
+// ── routing: the rule set and templates their subscription uses ──
+const ruleSets = ref<RuleSet[]>([])
+const tpl = ref<Templates | null>(null)
+onMounted(() => {
+  Promise.all([api<RuleSet[]>('/api/rule-sets'), api<Templates>('/api/templates')])
+    .then(([r, x]) => { ruleSets.value = r; tpl.value = x }).catch((e) => toast(errorText(e), 'err'))
+})
+// the formats the admin has templates of: only those can be chosen
+const templateFormats = computed(() => Object.entries(tpl.value?.formats ?? {})
+  .map(([id, label]) => ({ id, label, custom: (tpl.value?.custom ?? []).filter((x) => x.format === id) }))
+  .filter((f) => f.custom.length))
+const ownTemplates = computed(() => Object.keys(u.value?.templates ?? {}).length)
+async function saveRouting(change: { rule_set_id?: number | null; templates?: Record<string, number> }, done: string) {
+  const x = u.value!
+  await runAction(`user:${x.id}`, t('保存 {name}', { name: x.name }), async () => {
+    try {
+      const r = await api<PanelUser>(`/api/users/${x.id}/routing`, { method: 'PUT', body: JSON.stringify(change) })
+      if (x.id === props.id) u.value = r
+      toast(done)
+      emit('changed')
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
+}
+function chooseRuleSet(value: string) {
+  const set = ruleSets.value.find((r) => r.id === Number(value))
+  void saveRouting({ rule_set_id: set ? set.id : null },
+    set ? t('{name} 改用规则集 {set}，下次更新订阅时生效', { name: u.value!.name, set: set.name }) : t('{name} 不再用分流规则集', { name: u.value!.name }))
+}
+function chooseTemplate(format: string, value: string) {
+  const templates = { ...u.value!.templates }
+  if (value) templates[format] = Number(value)
+  else delete templates[format]
+  void saveRouting({ templates }, t('已保存 {name} 的模板', { name: u.value!.name }))
+}
 defineExpose({ reload: load })
 </script>
 
@@ -119,6 +157,33 @@ defineExpose({ reload: load })
         <SecretText :value="u.subscription!" :secret="tokenOf(u.subscription)" test="user-sub-url" :copied="t('已复制订阅链接')" />
         <p class="help">{{ u.last_sub_at ? t('客户端 {when}更新过订阅。', { when: ago(u.last_sub_at) }) : t('还没有客户端用过这个链接。') }}
           {{ t('用浏览器打开能看到用量、到期和一键导入（Shadowrocket、Clash Verge、sing-box）。') }}</p>
+      </section>
+
+      <section class="sheet-section" data-test="user-routing">
+        <div class="block-head" style="margin-bottom: 6px"><h3 style="margin: 0">{{ t('分流规则与扫码导入') }}</h3>
+          <RkMark v-if="busy" class="inline-mark" state="loading" mono decorative /></div>
+        <div class="field">
+          <label :for="`ruleset-${u.id}`">{{ t('分流规则集') }}</label>
+          <select :id="`ruleset-${u.id}`" class="select" :value="u.rule_set_id ?? ''" :disabled="busy" data-test="user-ruleset"
+                  @change="chooseRuleSet(($event.target as HTMLSelectElement).value)">
+            <option value="">{{ t('不用（只用模板的规则）') }}</option>
+            <option v-for="r in ruleSets" :key="r.id" :value="r.id">{{ r.name }}{{ t('（{n} 条）', { n: r.rules }) }}</option>
+          </select>
+          <p class="help">{{ ruleSets.length ? t('排在模板自己的规则前面。扫下面的二维码导入，节点和分流规则一起到客户端。') : t('还没有规则集。') }}
+            <a href="#/routing">{{ ruleSets.length ? t('管理规则集') : t('去写一份') }}</a></p>
+        </div>
+        <details v-if="templateFormats.length" class="field" data-test="user-templates">
+          <summary class="small">{{ ownTemplates ? t('客户端模板：{n} 种用了自己的', { n: ownTemplates }) : t('客户端模板：都用内置') }}</summary>
+          <div v-for="f in templateFormats" :key="f.id" class="hstack" style="margin-top: 6px">
+            <span class="small" style="min-width: 110px">{{ f.label }}</span>
+            <select class="select small" style="max-width: 240px; padding: 4px 8px" :value="u.templates[f.id] ?? ''" :disabled="busy"
+                    :aria-label="t('{f} 模板', { f: f.label })" :data-test="`user-tpl-${f.id}`" @change="chooseTemplate(f.id, ($event.target as HTMLSelectElement).value)">
+              <option value="">{{ t('内置模板（基础分流）') }}</option>
+              <option v-for="tp in f.custom" :key="tp.id" :value="tp.id">{{ tp.name }}</option>
+            </select>
+          </div>
+        </details>
+        <ImportCodes :url="u.subscription!" :name="u.name" test="user-import" />
       </section>
 
       <div class="figures">
