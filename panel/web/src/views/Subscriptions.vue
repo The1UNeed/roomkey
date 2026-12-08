@@ -1,16 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { api, ApiError, ago, errorText, localTime, type PanelNode, type Subscription, type Template, type Templates } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { api, ApiError, ago, errorText, localTime, type PanelNode, type RuleSet, type Subscription, type Templates } from '../api'
 import { isRunning, runAction } from '../tasks'
 import { confirmAction, toast } from '../ui'
 import SecretText from '../components/SecretText.vue'
 import Modal from '../components/Modal.vue'
 import Icon from '../components/Icon.vue'
 import ComboBox, { type ComboOption } from '../components/ComboBox.vue'
+import ImportCodes from '../components/ImportCodes.vue'
+import RkMark from '../components/RkMark.vue'
 import { joinList, t } from '../i18n'
 
 const subs = ref<Subscription[]>([])
 const tpl = ref<Templates | null>(null)
+const ruleSets = ref<RuleSet[]>([])
+// the subscription whose QR codes are open
+const codesFor = ref<Subscription | null>(null)
 const name = ref('')
 const labels = ref<string[]>([])
 const labelDraft = ref('')
@@ -31,6 +36,7 @@ const formats = [
   { id: 'surge', label: 'Surge', help: 'Surge（iOS / macOS）；没有 VLESS。Snell 节点只在这个格式里' },
   { id: 'quanx', label: 'Quantumult X', help: 'Quantumult X；没有 Hysteria2、TUIC、Snell' },
   { id: 'loon', label: 'Loon', help: 'Loon；没有 TUIC、Snell' },
+  { id: 'shadowrocket', label: 'Shadowrocket 配置', help: '在 Shadowrocket 里作为「配置」导入：节点和分流规则一起' },
 ]
 const urlFor = (s: Subscription, f: string) => (f ? `${s.url}?format=${f}` : s.url)
 const otherFormats = computed(() => joinList(formats.filter((f) => f.id).map((f) => t(f.label).split(' / ')[0])))
@@ -51,7 +57,8 @@ const customOf = (format: string) => (tpl.value?.custom ?? []).filter((x) => x.f
 
 async function load() {
   try {
-    ;[subs.value, tpl.value] = await Promise.all([api<Subscription[]>('/api/subscriptions'), api<Templates>('/api/templates')])
+    ;[subs.value, tpl.value, ruleSets.value] = await Promise.all([
+      api<Subscription[]>('/api/subscriptions'), api<Templates>('/api/templates'), api<RuleSet[]>('/api/rule-sets')])
   } catch (e) {
     toast(errorText(e), 'err')
   } finally {
@@ -103,6 +110,19 @@ async function remove(s: Subscription) {
     }
   })
 }
+async function chooseRuleSet(s: Subscription, value: string) {
+  await runAction(`sub:${s.id}`, t('保存 {name}', { name: s.name }), async () => {
+    try {
+      // what was stored: none, if the set was deleted meanwhile
+      const saved = await api<Subscription>(`/api/subscriptions/${s.id}`, { method: 'PATCH', body: JSON.stringify({ rule_set_id: value ? Number(value) : null }) })
+      const set = ruleSets.value.find((r) => r.id === saved.rule_set_id)
+      toast(set ? t('{name} 改用规则集 {set}', { name: s.name, set: set.name }) : t('{name} 不再用分流规则集', { name: s.name }))
+      await load()
+    } catch (e) {
+      toast(errorText(e), 'err')
+    }
+  })
+}
 async function chooseTemplate(s: Subscription, format: string, value: string) {
   await runAction(`sub:${s.id}`, t('保存 {name}', { name: s.name }), async () => {
     const templates = { ...s.templates }
@@ -117,45 +137,6 @@ async function chooseTemplate(s: Subscription, format: string, value: string) {
   })
 }
 
-// ── the template editor ──────────────────────────────────────────────────────
-const editor = reactive({ open: false, id: 0, format: 'clash', name: '', body: '', error: '' })
-const editing = computed(() => editor.id > 0)
-const placeholderHelp = computed(() => t('占位符：{{proxies}} 单独一行写节点；{{names}} 节点名列表（每个后面带逗号）；{{names_list}} 不带尾逗号的节点名；{{sub_url}} 这个订阅的地址；{{name}} 订阅名称。Clash 还可以用 {{provider_url}} 让客户端自己从订阅拉取节点（内置的 Clash 模板就是这样）；两者都用时，用 {{provider_exclude}} 排掉已内联的节点。'))
-function startNew(format = 'clash') {
-  const b = tpl.value?.builtin.find((x) => x.format === format)
-  Object.assign(editor, { open: true, id: 0, format, name: '', body: b?.body ?? '', error: '' })
-}
-function newFromBuiltin() {
-  const b = tpl.value?.builtin.find((x) => x.format === editor.format)
-  editor.body = b?.body ?? ''
-}
-function startEdit(tp: Template) {
-  Object.assign(editor, { open: true, id: tp.id, format: tp.format, name: tp.name, body: tp.body, error: '' })
-}
-async function saveTemplate() {
-  await runAction(`template:${editor.id}`, t('保存 {name}', { name: editor.name }), async () => {
-    editor.error = ''
-    try {
-      if (editing.value) await api(`/api/templates/${editor.id}`, { method: 'PUT', body: JSON.stringify({ name: editor.name, body: editor.body }) })
-      else await api('/api/templates', { method: 'POST', body: JSON.stringify({ name: editor.name, format: editor.format, body: editor.body }) })
-      editor.open = false
-      await load()
-    } catch (e) {
-      editor.error = e instanceof ApiError && e.errors.length ? e.errors.join('；') : String((e as Error).message)
-    }
-  })
-}
-async function removeTemplate(tp: Template) {
-  if (!(await confirmAction({ title: t('删除模板 {name}？', { name: tp.name }), body: t('用它的订阅改回内置模板。'), ok: t('删除'), danger: true }))) return
-  await runAction(`template:${tp.id}`, t('删除 {name}', { name: tp.name }), async () => {
-    try {
-      await api(`/api/templates/${tp.id}`, { method: 'DELETE' })
-      await load()
-    } catch (e) {
-      toast(errorText(e), 'err')
-    }
-  })
-}
 </script>
 
 <template>
@@ -193,8 +174,23 @@ async function removeTemplate(tp: Template) {
       </div>
       <div class="hstack">
         <span class="muted small" :title="localTime(s.last_used)">{{ s.last_used ? t('客户端 {when}更新过', { when: ago(s.last_used) }) : t('还没有客户端用过') }}</span>
+        <button class="btn small ghost" type="button" :data-test="`sub-qr-${s.name}`" @click="codesFor = s"><Icon name="qr" />{{ t('二维码') }}</button>
         <button class="btn small ghost" :disabled="isRunning(`sub:${s.id}`)" @click="reset(s)"><Icon name="refresh" />{{ t('重置地址') }}</button>
         <button class="btn small ghost danger" :disabled="isRunning(`sub:${s.id}`)" @click="remove(s)"><Icon name="trash" />{{ t('删除') }}</button>
+      </div>
+    </div>
+    <div class="sub-row">
+      <div class="sub-format">
+        <div><b>{{ t('分流规则') }}</b></div><div class="muted small">{{ t('排在模板自己的规则前面') }}</div>
+      </div>
+      <div class="hstack">
+        <select class="select small" style="max-width: 260px; padding: 4px 8px" :value="s.rule_set_id ?? ''" :disabled="isRunning(`sub:${s.id}`)"
+                :aria-label="t('{name} 的分流规则', { name: s.name })" :data-test="`sub-ruleset-${s.name}`" @change="chooseRuleSet(s, ($event.target as HTMLSelectElement).value)">
+          <option value="">{{ t('不用（只用模板的规则）') }}</option>
+          <option v-for="r in ruleSets" :key="r.id" :value="r.id">{{ r.name }}</option>
+        </select>
+        <RkMark v-if="isRunning(`sub:${s.id}`)" class="inline-mark" state="loading" mono decorative />
+        <a v-if="!ruleSets.length" class="small" href="#/routing">{{ t('去写一份规则集') }}</a>
       </div>
     </div>
     <div v-for="f in formats.filter((x) => !x.id || open.has(s.id))" :key="f.id" class="sub-row">
@@ -215,45 +211,10 @@ async function removeTemplate(tp: Template) {
   </div>
   <div v-if="loaded && !subs.length" class="empty">{{ t('还没有订阅。') }}</div>
 
-  <div class="page-head" style="margin-top: 36px">
-    <div><h1 style="font-size: 20px">{{ t('订阅模板') }}</h1><p>{{ t('客户端拿到的配置 = 模板 + 节点。内置模板带基础分流（广告拦截、AI、流媒体、国内直连）；复制一份改成自己的规则，再在订阅里选用。') }}</p></div>
-    <button class="btn" type="button" data-test="tpl-new" @click="startNew()"><Icon name="plus" />{{ t('新建模板') }}</button>
-  </div>
-  <div class="table-wrap">
-    <table class="cards">
-      <thead><tr><th>{{ t('名称') }}</th><th>{{ t('格式') }}</th><th>{{ t('更新时间') }}</th><th class="actions"><span class="sr-only">{{ t('操作') }}</span></th></tr></thead>
-      <tbody>
-        <tr v-for="tp in tpl?.custom ?? []" :key="tp.id" :data-test="`tpl-${tp.name}`">
-          <td><b>{{ tp.name }}</b></td><td :data-label="t('格式')">{{ tpl?.formats[tp.format] ?? tp.format }}</td><td :data-label="t('更新时间')">{{ localTime(tp.updated_at ?? tp.created_at) }}</td>
-          <td class="actions"><span class="row-actions"><button class="btn small ghost" :disabled="isRunning(`template:${tp.id}`)" @click="startEdit(tp)"><Icon name="edit" />{{ t('编辑') }}</button> <button class="btn small ghost danger" :disabled="isRunning(`template:${tp.id}`)" @click="removeTemplate(tp)"><Icon name="trash" />{{ t('删除') }}</button></span></td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-if="!(tpl?.custom ?? []).length" class="empty">{{ t('还没有自己的模板，订阅都用内置模板。') }}</div>
-  </div>
+  <p class="help" style="margin-top: 20px">{{ t('分流规则集和订阅模板在「分流规则」页写。') }} <a href="#/routing">{{ t('去分流规则页') }}</a></p>
 
-  <Modal v-if="editor.open" :title="editing ? t('编辑模板 {name}', { name: editor.name }) : t('新建订阅模板')" size="wide" sticky @close="editor.open = false">
-    <template #subtitle>
-      <p>{{ placeholderHelp }}</p>
-    </template>
-    <div class="dialog-body">
-      <ul v-if="editor.error" class="errors" data-test="tpl-errors"><li>{{ editor.error }}</li></ul>
-      <div class="row2">
-        <div class="field"><label>{{ t('模板名称') }}</label><input v-model="editor.name" class="input" :placeholder="t('例如 我的 Surge 规则')" data-test="tpl-name"></div>
-        <div class="field"><label>{{ t('格式') }}</label>
-          <select v-model="editor.format" class="select" :disabled="editing" data-test="tpl-format" @change="newFromBuiltin">
-            <option v-for="(label, f) in tpl?.formats ?? {}" :key="f" :value="f">{{ label }}</option>
-          </select>
-        </div>
-      </div>
-      <div class="field">
-        <label>{{ t('模板内容') }} <button v-if="!editing" class="btn small ghost" type="button" @click="newFromBuiltin">{{ t('换成内置模板') }}</button></label>
-        <textarea v-model="editor.body" class="input mono" spellcheck="false" data-test="tpl-body" style="min-height: 420px; white-space: pre"></textarea>
-      </div>
-    </div>
-    <template #foot>
-      <button class="btn ghost" type="button" @click="editor.open = false">{{ t('取消') }}</button>
-      <button class="btn primary" type="button" :disabled="isRunning(`template:${editor.id}`)" data-test="tpl-save" @click="saveTemplate">{{ isRunning(`template:${editor.id}`) ? t('保存中…') : t('保存') }}</button>
-    </template>
+  <Modal v-if="codesFor" :title="t('{name} 的二维码', { name: codesFor.name })" size="wide" @close="codesFor = null">
+    <template #subtitle><p>{{ t('手机扫码导入这个订阅；带分流规则的客户端会一起拿到选中的规则集。') }}</p></template>
+    <div class="dialog-body"><ImportCodes :url="codesFor.url" :name="codesFor.name" test="sub-import" /></div>
   </Modal>
 </template>

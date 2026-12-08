@@ -15,6 +15,7 @@ export const ACTIONS: Record<string, string> = {
   'settings.update': '修改设置', 'settings.reveal-key': '查看加密密钥', 'settings.reveal-key.failed': '查看密钥失败',
   'settings.forget-key': '删除数据库里的密钥',
   'template.add': '新建订阅模板', 'template.update': '修改订阅模板', 'template.delete': '删除订阅模板',
+  'ruleset.add': '新建分流规则集', 'ruleset.update': '修改分流规则集', 'ruleset.delete': '删除分流规则集', 'user.routing': '修改用户的分流规则',
 }
 export const actionLabel = (a: string) => (ACTIONS[a] ? t(ACTIONS[a]) : a)
 // what a settings change was about, by the key the panel logs

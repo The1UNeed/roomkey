@@ -19,6 +19,7 @@ const pages = [
   { id: 'nodes', label: '节点', main: true, component: defineAsyncComponent(() => import('./views/Nodes.vue')) },
   { id: 'servers', label: '服务器', main: true, component: defineAsyncComponent(() => import('./views/Servers.vue')) },
   { id: 'subscriptions', label: '共享订阅', main: false, component: defineAsyncComponent(() => import('./views/Subscriptions.vue')) },
+  { id: 'routing', label: '分流规则', main: false, component: defineAsyncComponent(() => import('./views/Routing.vue')) },
   { id: 'audit', label: '日志', main: false, component: defineAsyncComponent(() => import('./views/Audit.vue')) },
   { id: 'settings', label: '设置', main: false, component: defineAsyncComponent(() => import('./views/Settings.vue')) },
 ]

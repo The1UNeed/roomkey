@@ -8,6 +8,7 @@
 
 import { flagOf } from '../../shared/protocols'
 import { BUILTIN_TEMPLATES, linkProxy, renderTemplate, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
+import type { Rule } from '../../shared/rules'
 
 export type SubNode = {
   server: string
@@ -31,7 +32,12 @@ export type SubNode = {
 export type Format = 'uri' | 'provider' | TemplateFormat
 export const FORMATS: Format[] = ['uri', 'provider', ...TEMPLATE_FORMATS]
 
-/** ?format= first, then the client's User-Agent; share links by default. */
+/**
+ * ?format= first, then the client's User-Agent; share links by default.
+ * Shadowrocket reads share links: its whole config is asked for by name
+ * (?format=shadowrocket, or /shadowrocket.conf), never picked by its
+ * User-Agent, since the config's own groups fetch the share links.
+ */
 export function pickFormat(query: string | null | undefined, userAgent: string): Format {
   if (query && (FORMATS as string[]).includes(query)) return query as Format
   if (/sing-box|\bSF[AIMT]\//i.test(userAgent)) return 'singbox'
@@ -111,6 +117,7 @@ const CONTENT: Record<TemplateFormat, { type: string; ext: string }> = {
   surge: { type: 'text/plain; charset=utf-8', ext: 'conf' },
   quanx: { type: 'text/plain; charset=utf-8', ext: 'conf' },
   loon: { type: 'text/plain; charset=utf-8', ext: 'conf' },
+  shadowrocket: { type: 'text/plain; charset=utf-8', ext: 'conf' },
 }
 
 /**
@@ -129,14 +136,14 @@ export function providerYaml(nodes: SubNode[]): string {
 /**
  * The subscription body and its content type. selfUrl: this subscription's
  * URL; template: the body of the subscription's own template for this format
- * (the built-in one when absent).
+ * (the built-in one when absent); rules: its routing rules, for {{rules}}.
  */
 export function buildSubscription(format: Format, nodes: SubNode[], selfUrl: string,
-  opts: { name?: string; template?: string | null } = {}): { body: string; type: string; ext: string } {
+  opts: { name?: string; template?: string | null; rules?: Rule[] } = {}): { body: string; type: string; ext: string } {
   nodes = uniqueNames(nodes)
   if (format === 'uri') return { body: b64(uriList(nodes).join('\n')), type: 'text/plain; charset=utf-8', ext: 'txt' }
   if (format === 'provider') return { body: providerYaml(nodes), type: 'text/yaml; charset=utf-8', ext: 'yaml' }
   const body = renderTemplate(format, opts.template ?? BUILTIN_TEMPLATES[format].body,
-    { name: opts.name ?? 'roomkey', selfUrl, nodes, displayName, surgeLineOf })
+    { name: opts.name ?? 'roomkey', selfUrl, nodes, displayName, surgeLineOf, rules: opts.rules })
   return { body, ...CONTENT[format] }
 }

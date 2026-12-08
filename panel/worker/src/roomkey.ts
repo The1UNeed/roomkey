@@ -25,6 +25,8 @@ import type { Context, Hono } from 'hono'
 import type { Env } from './index'
 import { decrypt, encrypt } from './crypto'
 import { buildSubscription, pickFormat, type SubNode } from './subscription'
+import { chosenTemplate, cleanRuleSetId, cleanTemplateChoices, rulesOf } from './routing'
+import { formatPath } from './templates'
 import {
   activeOn, isMetered, isSampled, localCode, localToSql, localYmd, meteredCores, needsMetering, normEpoch, PERIODS, periodEnd, periodId, periodStart, proxyFor, linkFor, sqlTime, STATE_LABELS,
   USER_NAME_RE, userinfoHeader, userNodes, userState, validCredentials,
@@ -732,7 +734,9 @@ export async function userSubscription(c: C, deps: Deps, token: string): Promise
     return selfPage(c, u, state, selfUrl, mine.map((n) => n.display_name || `${n.server}-${n.name}`), limits)
   }
   const format = pickFormat(url.searchParams.get('format'), ua)
-  const out = buildSubscription(format, nodes, selfUrl, { name: u.name })
+  // their own template for this format (or the built-in one), and their routing rules
+  const [template, rules] = await Promise.all([chosenTemplate(env, u.templates, format), rulesOf(env, u.rule_set_id)])
+  const out = buildSubscription(format, nodes, selfUrl, { name: u.name, template, rules })
   return c.body(out.body, 200, {
     'Content-Type': out.type,
     'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(u.name)}.${out.ext}`,
@@ -761,11 +765,11 @@ function selfPage(c: C, u: UserRow, state: UserState, url: string, nodeNames: st
   const pct = quota ? Math.min(100, Math.round((u.used_total_bytes / quota) * 100)) : 0
   const exp = sqlTime(u.expires_at)
   const end = periodEnd(u.period_start, u.reset_period)
-  const b64 = btoa(url)
   const name = encodeURIComponent(u.name)
   const enc = encodeURIComponent(url)
   const imports: [string, string, string][] = [
-    ['Shadowrocket', `shadowrocket://add/sub://${b64}?remark=${name}`, 'iPhone / iPad'],
+    // one config with the nodes and the rules (templates.ts: SHADOWROCKET)
+    ['Shadowrocket', `shadowrocket://config/add/${formatPath(url, 'shadowrocket', 'conf')}`, 'iPhone / iPad：节点和分流规则一起'],
     ['Clash Verge', `clash://install-config?url=${enc}&name=${name}`, 'Windows / macOS'],
     ['sing-box', `sing-box://import-remote-profile?url=${enc}#${name}`, 'sing-box 客户端'],
   ]
@@ -1011,6 +1015,7 @@ async function userViews(c: C, deps: Deps, users: UserRow[], detail = false) {
       reset_period: u.reset_period, reset_day: u.reset_day, period_start: u.period_start, period_end: periodEnd(u.period_start, u.reset_period),
       device_limit: u.device_limit, unmetered: !!u.unmetered, blocked_until: u.blocked_until, blocked_reason: u.blocked_reason,
       last_sub_at: u.last_sub_at, created_at: u.created_at, access: (access.get(u.id) ?? []).map(({ kind, value }) => ({ kind, value })),
+      rule_set_id: u.rule_set_id ?? null, templates: JSON.parse(u.templates || '{}') as Record<string, number>,
       servers, online: ips.length, unmetered_nodes: unmeteredNodes, sampled_nodes: sampledNodes,
     }
     if (!detail) { out.push(base); continue }
@@ -1146,6 +1151,30 @@ export function registerRoutes(app: App, deps: Deps) {
     return c.json(await userView(c, deps, (await getUser(c.env, deps, u.id))!))
   })
 
+  // How their subscription routes: a rule set and their own templates. It
+  // changes only what clients download, so no server is sent anything.
+  app.put('/api/users/:id/routing', async (c) => {
+    const u = await getUser(c.env, deps, c.req.param('id'))
+    if (!u) return c.json(fail('not_found', 'no such user'), 404)
+    const b = await c.req.json<{ rule_set_id?: unknown; templates?: unknown }>().catch(() => null)
+    if (!b || typeof b !== 'object') return bad(c, ['请求体要是 JSON 对象'])
+    let rule_set_id = u.rule_set_id ?? null
+    if ('rule_set_id' in b) {
+      const r = await cleanRuleSetId(c.env, b.rule_set_id)
+      if (typeof r === 'string') return bad(c, [r])
+      rule_set_id = r
+    }
+    let templates = u.templates || '{}'
+    if ('templates' in b) {
+      const t = await cleanTemplateChoices(c.env, b.templates)
+      if (typeof t === 'string') return bad(c, [t])
+      templates = JSON.stringify(t)
+    }
+    await c.env.DB.prepare('UPDATE users SET rule_set_id = (SELECT id FROM rule_sets WHERE id = ?), templates = ? WHERE id = ?').bind(rule_set_id, templates, u.id).run()
+    await audit(c.env, 'user.routing', u.name)
+    return c.json(await userView(c, deps, (await getUser(c.env, deps, u.id))!))
+  })
+
   app.delete('/api/users/:id', async (c) => {
     const u = await getUser(c.env, deps, c.req.param('id'))
     if (!u) return c.json(fail('not_found', 'no such user'), 404)
@@ -1263,7 +1292,7 @@ export function registerRoutes(app: App, deps: Deps) {
 
   // ── backup: restorable SQL (wrangler d1 execute --file), one consistent snapshot ──
   app.get('/api/backup', async (c) => {
-    const tables = ['servers', 'nodes', 'subscriptions', 'templates', 'settings', 'users', 'user_access', 'user_servers']
+    const tables = ['servers', 'nodes', 'templates', 'rule_sets', 'subscriptions', 'settings', 'users', 'user_access', 'user_servers']
     const snap = await c.env.DB.batch([...tables.map((t) => c.env.DB.prepare(`SELECT * FROM ${t}`)),
       // what each node's work on its way was: the last of its create / change / removal tasks
       c.env.DB.prepare(`SELECT node_id, kind FROM tasks WHERE status IN ('queued', 'running') AND node_id IS NOT NULL

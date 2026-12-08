@@ -10,8 +10,9 @@ import {
   usernameMatches, usernameRequired,
   sessionCookie, syncAdminPassword, tooManyFailures, validSession,
 } from './auth'
-import { buildSubscription, displayName, pickFormat, renamed, type SubNode } from './subscription'
-import { BUILTIN_TEMPLATES, FORMAT_LABELS, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
+import { buildSubscription, displayName, FORMATS, pickFormat, renamed, type SubNode } from './subscription'
+import { BUILTIN_TEMPLATES, FORMAT_LABELS, NODES_BY_URL, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
+import { chosenTemplate, cleanRuleSetId, cleanTemplateChoices, registerRoutingRoutes, rulesOf } from './routing'
 import { activeFields, currentVariant, findVariant, isSiteDomain, trafficTag, validateNode, type NodeInput } from '../../shared/protocols'
 import { registerUpdateRoutes, updateCron, type UpdateDeps } from './updates'
 import { endOverdueUpdates, enqueueOnce, finishUpdateStmts, registerTaskRoutes, taskOnceStmt } from './tasks'
@@ -987,29 +988,14 @@ function versionAtLeast(v: string | null, want: string): boolean {
 }
 
 // ── subscriptions ────────────────────────────────────────────────────────────
-type SubRow = { id: number; name: string; labels: string; token_hash: string; token_enc: string; last_used: string | null; created_at: string; templates: string }
+type SubRow = { id: number; name: string; labels: string; token_hash: string; token_enc: string; last_used: string | null; created_at: string; templates: string
+  rule_set_id: number | null }
 
 async function publicSub(c: C, s: SubRow) {
   const token = await decrypt(c.env.TOKEN_KEY, s.token_enc)
   const url = `${await panelUrl(c)}/sub/${token}`
   return { id: s.id, name: s.name, labels: JSON.parse(s.labels), last_used: s.last_used, created_at: s.created_at, url,
-    templates: JSON.parse(s.templates || '{}') as Record<string, number> }
-}
-
-/** A subscription's template choices, checked: format → one of the user's templates of that format. */
-async function cleanTemplateChoices(env: Env, raw: unknown): Promise<Record<string, number> | string> {
-  const out: Record<string, number> = {}
-  if (!raw || typeof raw !== 'object') return out
-  for (const [format, id] of Object.entries(raw as Record<string, unknown>)) {
-    if (!(TEMPLATE_FORMATS as string[]).includes(format)) return `没有这种格式：${format}`
-    if (id === null || id === '' || id === 'builtin') continue   // the built-in template
-    const row = Number.isInteger(id)
-      ? await env.DB.prepare('SELECT id FROM templates WHERE id = ? AND format = ?').bind(id, format).first()
-      : null
-    if (!row) return `${FORMAT_LABELS[format as TemplateFormat]} 模板不存在`
-    out[format] = id as number
-  }
-  return out
+    templates: JSON.parse(s.templates || '{}') as Record<string, number>, rule_set_id: s.rule_set_id ?? null }
 }
 
 app.get('/api/subscriptions', async (c) => {
@@ -1045,7 +1031,7 @@ app.post('/api/subscriptions', async (c) => {
 app.patch('/api/subscriptions/:id', async (c) => {
   const s = await getSub(c.env, c.req.param('id'))
   if (!s) return c.json(fail('not_found', 'no such subscription'), 404)
-  const body = await c.req.json<{ name?: string; labels?: unknown; templates?: unknown }>().catch(() => null)
+  const body = await c.req.json<{ name?: string; labels?: unknown; templates?: unknown; rule_set_id?: unknown }>().catch(() => null)
   const name = (typeof body?.name === 'string' ? body.name.trim().slice(0, 48) : '') || s.name
   const labels = body?.labels !== undefined ? JSON.stringify(cleanLabels(body.labels)) : s.labels
   let templates = s.templates || '{}'
@@ -1054,9 +1040,17 @@ app.patch('/api/subscriptions/:id', async (c) => {
     if (typeof t === 'string') return c.json(fail('invalid', t, { errors: [t] }), 400)
     templates = JSON.stringify(t)
   }
-  await c.env.DB.prepare('UPDATE subscriptions SET name = ?, labels = ?, templates = ? WHERE id = ?').bind(name, labels, templates, s.id).run()
+  let rule_set_id = s.rule_set_id ?? null
+  if (body && 'rule_set_id' in body) {
+    const r = await cleanRuleSetId(c.env, body.rule_set_id)
+    if (typeof r === 'string') return c.json(fail('invalid', r, { errors: [r] }), 400)
+    rule_set_id = r
+  }
+  // what was stored: a rule set deleted meanwhile is none
+  const saved = await c.env.DB.prepare('UPDATE subscriptions SET name = ?, labels = ?, templates = ?, rule_set_id = (SELECT id FROM rule_sets WHERE id = ?) WHERE id = ? RETURNING rule_set_id')
+    .bind(name, labels, templates, rule_set_id, s.id).first<{ rule_set_id: number | null }>()
   await audit(c.env, 'subscription.update', name)
-  return c.json(await publicSub(c, { ...s, name, labels, templates }))
+  return c.json(await publicSub(c, { ...s, name, labels, templates, rule_set_id: saved?.rule_set_id ?? null }))
 })
 
 // A new URL; the old one stops working.
@@ -1076,6 +1070,17 @@ app.delete('/api/subscriptions/:id', async (c) => {
   await c.env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(s.id).run()
   await audit(c.env, 'subscription.delete', s.name)
   return c.body(null, 204)
+})
+
+// /sub/<token>/<format>.<ext> is /sub/<token>?format=<format>, for a link that
+// cannot carry a query (templates.ts: formatPath).
+app.get('/sub/:token/:file', async (c) => {
+  const format = c.req.param('file').replace(/\.[a-z]{1,8}$/i, '')
+  if (!(FORMATS as string[]).includes(format)) return c.text('not found', 404)
+  const u = new URL(c.req.url)
+  u.pathname = `/sub/${encodeURIComponent(c.req.param('token'))}`
+  u.searchParams.set('format', format)
+  return app.fetch(new Request(u, c.req.raw), c.env, c.executionCtx)
 })
 
 // The subscription itself (no sign-in: the token in the URL is the key).
@@ -1107,12 +1112,9 @@ app.get('/sub/:token', async (c) => {
   const nodes: SubNode[] = own
   const url = new URL(c.req.url)
   const format = pickFormat(url.searchParams.get('format'), c.req.header('User-Agent') ?? '')
-  // the subscription's own template for this format, or the built-in one
-  const chosen_tpl = format === 'uri' ? undefined : (JSON.parse(s.templates || '{}') as Record<string, unknown>)[format]
-  const tpl = Number.isInteger(chosen_tpl)
-    ? await c.env.DB.prepare('SELECT body FROM templates WHERE id = ? AND format = ?').bind(chosen_tpl, format).first<{ body: string }>()
-    : null
-  const out = buildSubscription(format, nodes, `${await panelUrl(c)}/sub/${token}`, { name: s.name, template: tpl?.body })
+  // the subscription's own template for this format (or the built-in one), and its routing rules
+  const [template, rules] = await Promise.all([chosenTemplate(c.env, s.templates, format), rulesOf(c.env, s.rule_set_id)])
+  const out = buildSubscription(format, nodes, `${await panelUrl(c)}/sub/${token}`, { name: s.name, template, rules })
   await c.env.DB.prepare(`UPDATE subscriptions SET last_used = datetime('now') WHERE id = ?`).bind(s.id).run()
   const used = chosen.reduce((a, n) => a + (n.traffic_used || 0), 0)
   const total = chosen.every((n) => n.traffic_limit_gb > 0) ? Math.round(chosen.reduce((a, n) => a + n.traffic_limit_gb * GB, 0)) : 0
@@ -1131,12 +1133,15 @@ app.get('/sub/:token', async (c) => {
 type TemplateRow = { id: number; name: string; format: string; body: string; created_at: string; updated_at: string | null }
 
 function templateProblem(format: string, name: string, body: string): string | null {
-  if (!(TEMPLATE_FORMATS as string[]).includes(format)) return '格式：Clash、Stash、sing-box、Surge、Quantumult X 或 Loon'
+  if (!(TEMPLATE_FORMATS as string[]).includes(format)) return '格式：Clash、Stash、sing-box、Surge、Quantumult X、Loon 或 Shadowrocket'
   if (!name.trim() || name.trim().length > 48) return '模板名称：1-48 个字符'
   if (!body.trim() || body.length > 64 * 1024) return '模板内容：不能为空，最多 64 KB'
   // Clash can take its nodes from the proxy-provider instead, and then there is
   // no {{proxies}} line to fill in — the built-in Clash template works that way.
-  if (!/\{\{provider_url\}\}/.test(body) && !/^[ \t]*\{\{proxies\}\}[ \t]*$/m.test(body))
+  // Shadowrocket's config lists no nodes: its groups take them by address.
+  if (NODES_BY_URL.includes(format as TemplateFormat)) {
+    if (!/\{\{links_url\}\}/.test(body)) return '模板里要有 {{links_url}}（例如策略组里写 policy-path={{links_url}}），节点从那里来'
+  } else if (!/\{\{provider_url\}\}/.test(body) && !/^[ \t]*\{\{proxies\}\}[ \t]*$/m.test(body))
     return '模板里要有单独占一行的 {{proxies}}（节点写在那里），或者用 {{provider_url}} 让 Clash 自己从订阅拉取节点'
   return null
 }
@@ -1178,18 +1183,17 @@ app.put('/api/templates/:id', async (c) => {
   return c.json(await c.env.DB.prepare('SELECT * FROM templates WHERE id = ?').bind(t.id).first<TemplateRow>())
 })
 
-// Subscriptions that used it go back to the built-in template.
+// Subscriptions and users that used it go back to the built-in template.
 app.delete('/api/templates/:id', async (c) => {
   const t = await getTemplate(c.env, c.req.param('id'))
   if (!t) return c.json(fail('not_found', '没有这个模板'), 404)
-  const { results } = await c.env.DB.prepare('SELECT id, templates FROM subscriptions').all<{ id: number; templates: string }>()
-  for (const s of results) {
-    const m = JSON.parse(s.templates || '{}') as Record<string, unknown>
-    if (m[t.format] !== t.id) continue
-    delete m[t.format]
-    await c.env.DB.prepare('UPDATE subscriptions SET templates = ? WHERE id = ?').bind(JSON.stringify(m), s.id).run()
-  }
-  await c.env.DB.prepare('DELETE FROM templates WHERE id = ?').bind(t.id).run()
+  // one batch: however many use it, it is a few queries, and all or nothing
+  const path = `$.${t.format}` // a format is a plain word (TEMPLATE_FORMATS)
+  await c.env.DB.batch([
+    ...['subscriptions', 'users'].map((table) => c.env.DB.prepare(
+      `UPDATE ${table} SET templates = json_remove(templates, ?) WHERE json_extract(templates, ?) = ?`).bind(path, path, t.id)),
+    c.env.DB.prepare('DELETE FROM templates WHERE id = ?').bind(t.id),
+  ])
   await audit(c.env, 'template.delete', t.name, FORMAT_LABELS[t.format as TemplateFormat])
   return c.body(null, 204)
 })
@@ -1860,6 +1864,7 @@ const deps: Deps = {
   },
 }
 registerRoomkey(app, deps)
+registerRoutingRoutes(app, deps)
 const updateDeps: UpdateDeps = { audit, enqueueOnce, fail, versionAtLeast, panelVersion: PANEL_VERSION, agentVersion: AGENT_VERSION }
 registerUpdateRoutes(app, updateDeps)
 registerTaskRoutes(app, { idOf, syncInterval, agentVersion: AGENT_VERSION })

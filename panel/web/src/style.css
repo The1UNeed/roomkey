@@ -19,6 +19,8 @@
   --ring-go: #dcac52; --ring-ok: #55c08c; --ring-err: #f0776e; --ring-mute: #9aa7a1;   /* on ink, which is dark here */
   /* the mark (docs/DESIGN.md): jade arcs, a brass key; grey while it waits */
   --mark-arc: #2d9173; --mark-key: #e0a430; --mark-mute: #9aa7a1; --mark-err: var(--err);
+  /* a QR code: dark on light in both themes, which every scanner reads */
+  --qr-bg: #ffffff; --qr-ink: #16201c;
   --overlay: rgba(14, 22, 19, .42);
   --shadow-pop: 0 12px 32px rgba(14, 22, 19, .14), 0 2px 6px rgba(14, 22, 19, .06);
   --r-s: 6px; --r-m: 10px; --r-l: 16px;
@@ -540,3 +542,16 @@ ul.errors { padding-left: 14px }
 .settings-section > header h2 { font-size: 15px }
 .settings-section > header p { margin: 6px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.55 }
 @media (max-width: 800px) { .settings-section { grid-template-columns: minmax(0, 1fr); gap: 12px } }
+
+/* import codes (ImportCodes.vue): one QR per app, hidden until asked for */
+.qr-grid { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px }
+.qr-card { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 188px; text-align: center }
+.qr-card .qr, .qr-card .qr-cover { width: 188px; height: 188px; border-radius: var(--r-m); border: 1px solid var(--line) }
+.qr-card .qr { display: block; background: var(--qr-bg); padding: 10px }
+.qr-card .qr rect { fill: var(--qr-bg) }
+.qr-card .qr path { fill: var(--qr-ink) }
+.qr-card .qr-cover { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; background: var(--wash); color: var(--ink-2); cursor: pointer; font: inherit }
+.qr-card .qr-cover:hover { background: var(--wash-2); color: var(--ink) }
+.qr-card .qr-cover svg { width: 28px; height: 28px }
+.qr-card b { font-weight: 600 }
+.rule-problems { margin: 6px 0 0; padding-left: 18px; color: var(--err); font-size: 12.5px }

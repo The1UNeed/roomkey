@@ -53,6 +53,7 @@ Colours are tokens in `panel/web/src/style.css`, and components use nothing else
 | `--series-1…8`, `--series-other` | | | one colour per user, the same on every chart and list |
 | `--ring-go` `--ring-ok` `--ring-err` `--ring-mute` | | | colours that read on the ink circle (the task button) |
 | `--mark-arc` `--mark-key` `--mark-mute` `--mark-err` | `#2d9173` `#e0a430` `#9aa7a1` `--err` | (same) | the mark |
+| `--qr-bg` `--qr-ink` | `#ffffff` `#16201c` | (same) | QR codes: dark on light in both themes, so every scanner reads them |
 
 Nothing else on the page is loud. The users' series colours and the mark are the only colour that isn't status.
 

@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "hono": "4.13.22",
+    "qrcode-generator": "2.0.4",
     "vue": "3.5.42"
   },
   "devDependencies": {

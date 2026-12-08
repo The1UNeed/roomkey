@@ -62,6 +62,14 @@ export type Subscription = {
   id: number; name: string; labels: string[]; url: string; last_used: string | null; created_at: string
   /** format → one of the user's templates (absent: the built-in one) */
   templates: Record<string, number>
+  /** the rule set it routes with (null: none) */
+  rule_set_id: number | null
+}
+
+/** A named rule set (shared/rules.ts), with how many rules it has and who routes with it. */
+export type RuleSet = {
+  id: number; name: string; body: string; created_at: string; updated_at: string | null
+  rules: number; users: number; subscriptions: number
 }
 
 export type Template = { id: number; name: string; format: string; body: string; created_at: string; updated_at: string | null }
@@ -143,6 +151,8 @@ export type PanelUser = {
   online: number
   /** of the nodes they get: how many do not count their traffic, and how many count it by sampling (mihomo) */
   unmetered_nodes: number; sampled_nodes: number
+  /** routing: the rule set they get (null: none), and their own template per format */
+  rule_set_id: number | null; templates: Record<string, number>
   /** the detail only */
   subscription?: string
   daily?: { day: string; bytes: number }[]
