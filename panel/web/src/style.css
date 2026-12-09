@@ -185,6 +185,23 @@ td .sub { display: block; color: var(--ink-3); font-size: 12px; margin-top: 1px 
 td.actions, th.actions { text-align: right }
 .card > .table-wrap td, .card > .table-wrap th { padding-left: 14px; padding-right: 14px }
 .card > .table-wrap tbody tr:last-child td { border-bottom: 0 }
+/* A row's buttons stay in view: a long name, label or error that makes the
+   table scroll sideways (macOS hides the scrollbar) never pushes Edit and
+   Delete out of the window. Opaque, so what scrolls under them doesn't show. */
+td.actions { position: sticky; right: 0; z-index: 1; background: var(--bg) }
+tbody tr:hover > td.actions { background: color-mix(in srgb, var(--wash) 60%, var(--bg)) }
+:where(.card > .table-wrap) td.actions { background: var(--panel) }
+:where(.card > .table-wrap) tbody tr:hover > td.actions { background: color-mix(in srgb, var(--wash) 60%, var(--panel)) }
+/* A note under a row (why a node failed): wraps, and adds no width to a column. */
+tr.has-note > td { border-bottom: 0 }
+tr.row-note > td { padding-top: 0; white-space: normal; color: var(--ink-3); font-size: 12px; overflow-wrap: anywhere }
+@media (max-width: 680px) {
+  table.cards td.actions { position: static; background: transparent }
+  table.cards tr.has-note { border-bottom: 0; padding-bottom: 0 }
+  table.cards tr.row-note { padding-top: 0 }
+  table.cards tr.row-note > td:first-child { display: none }
+  table.cards tr.row-note > td { flex: 1 1 100% }
+}
 @media (max-width: 680px) {
   table.cards thead { display: none }
   table.cards, table.cards tbody { display: block }
@@ -509,7 +526,6 @@ ul.errors { padding-left: 14px }
 .faint { color: var(--ink-3) }
 .small { font-size: 12.5px }
 .nowrap { white-space: nowrap }
-.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; display: inline-block; vertical-align: bottom }
 .hstack { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
 .vstack { display: flex; flex-direction: column; gap: 8px }
 .spacer { flex: 1 }
