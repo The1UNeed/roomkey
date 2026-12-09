@@ -81,9 +81,9 @@ async function submit() {
 </template>
 
 <style>
-.login { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px 16px 0; position: relative }
+.login { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px 16px 0; position: relative }
 .login-lang { position: absolute; top: 14px; right: 14px }
-.login-card { width: min(380px, 100%) }
+.login-card { width: min(380px, 100%); margin-block: auto }   /* centred in what the footer leaves */
 .login-mark { width: 40px; height: 40px; display: block; margin-bottom: 18px }
 .login-card h1 { font-size: 30px; letter-spacing: -.03em }
 .login-lede { margin: 6px 0 26px; line-height: 1.55 }

@@ -49,7 +49,10 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box }
-body { margin: 0; background: var(--bg); min-height: 100vh }
+body { margin: 0; background: var(--bg) }
+/* a column the height of the window: the page grows, so the footer rests at the
+   bottom when there is little on it, and after the content when there is a lot */
+#app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column }
 button, input, select, textarea { font: inherit; color: inherit }
 a { color: var(--brass); text-underline-offset: 2px }
 code { font: 12.5px/1.5 var(--mono) }
@@ -86,8 +89,9 @@ h1, h2, h3 { font-weight: 600; letter-spacing: -.012em; margin: 0 }
 .icon-btn svg { width: 17px; height: 17px }
 .lang-btn { width: auto; padding: 0 9px; font-size: 13px; font-weight: 550 }
 .menu-btn { display: none }
-.content { width: 100%; max-width: 1180px; margin: 0 auto; padding: 32px 24px 24px }
-.footer { max-width: 1180px; margin: 0 auto; padding: 20px 24px 28px; color: var(--ink-3); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap }
+.content { flex: 1 0 auto; width: 100%; max-width: 1180px; margin: 0 auto; padding: 32px 24px 24px }
+.footer { width: 100%; max-width: 1180px; margin: 0 auto; padding: 20px 24px 28px; color: var(--ink-3); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap }
+#app:has(> .task-dock) > .footer { padding-right: 82px }   /* clear of the task ring, which sits over its end */
 .footer a { color: var(--ink-2); text-decoration: none }
 .footer a:hover { color: var(--brass); text-decoration: underline }
 .drawer-nav { display: none }
