@@ -121,6 +121,8 @@ function openEdit(n: PanelNode) {
   dialog.value = true
 }
 const busy = (n: PanelNode) => n.status === 'queued' || n.status === 'deleting' || isRunning(`node:${n.id}`)
+/** The reason a node failed, shown on its own line under the row. */
+const failedWhy = (n: PanelNode) => (n.status === 'failed' ? n.last_error : null)
 const STATUSES = ['applied', 'queued', 'waiting', 'failed', 'deleting'] as const
 const totalUsed = computed(() => nodes.value.reduce((a, n) => a + n.traffic_used, 0))
 const pct = (n: PanelNode) => (n.traffic_limit_gb > 0 ? Math.min(100, (n.traffic_used / (n.traffic_limit_gb * 1024 ** 3)) * 100) : 0)
@@ -162,13 +164,12 @@ const pct = (n: PanelNode) => (n.traffic_limit_gb > 0 ? Math.min(100, (n.traffic
         </thead>
         <tbody>
           <template v-for="n in rows" :key="n.id">
-          <tr :data-test="`node-${n.name}`" :data-status="n.status">
+          <tr :data-test="`node-${n.name}`" :data-status="n.status" :class="{ 'has-note': failedWhy(n) }">
             <td><b>{{ n.name }}</b><span class="sub">{{ n.display_name ? `${n.display_name} · ` : '' }}#{{ n.id }}</span></td>
             <td>
               <span class="status" :class="n.status" :title="n.last_error ?? ''"><span class="dot" />{{ nodeStatus(n.status) }}</span>
               <span v-if="n.traffic_paused" class="badge warn" :title="t('超出流量上限，已暂停')">{{ t('超额暂停') }}</span>
               <span v-if="n.last_error && n.status !== 'failed'" class="badge err" :title="n.last_error">!</span>
-              <span v-if="n.status === 'failed' && n.last_error" class="sub ellipsis" :title="n.last_error">{{ n.last_error }}</span>
             </td>
             <td>
               <span class="proto-tag"><span class="dot" :style="{ background: proto(n.protocol)?.color }" />
@@ -196,6 +197,12 @@ const pct = (n: PanelNode) => (n.traffic_limit_gb > 0 ? Math.min(100, (n.traffic
                 </RowMenu>
               </span>
             </td>
+          </tr>
+          <!-- why it failed, on a line of its own under the row: in the status
+               cell it widened the table until Edit and Delete were out of view -->
+          <tr v-if="failedWhy(n)" class="row-note" :data-test="`node-error-${n.name}`">
+            <td />
+            <td colspan="7">{{ failedWhy(n) }}</td>
           </tr>
           </template>
         </tbody>
