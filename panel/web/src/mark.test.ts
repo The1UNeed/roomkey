@@ -15,7 +15,7 @@ describe('the mark', () => {
 
   it('is two arcs of the same length, half a turn apart, with equal gaps', () => {
     expect(MARK_ARC_STARTS[1] - MARK_ARC_STARTS[0]).toBe(180)
-    expect(2 * MARK_ARC + 2 * (180 - MARK_ARC)).toBe(360)
+    expect(180 - MARK_ARC).toBe(46)
   })
 
   it('shows the task ring as progress, waiting, done or failed', () => {

@@ -30,7 +30,7 @@ const CONFLICT = '服务器上已有同名节点（不是面板建的），没�
 // The roomkey-agent release this panel expects its servers to run: the 服务器 page
 // offers an upgrade to every joined server reporting anything else. Bump it
 // together with the agent-v… release the panel's install command installs.
-const AGENT_VERSION = '0.17.0'
+const AGENT_VERSION = '0.18.0'
 
 export type Env = {
   DB: D1Database

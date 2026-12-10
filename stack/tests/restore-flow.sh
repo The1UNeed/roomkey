@@ -115,6 +115,8 @@ mkdir -p "$tmp_dir/dv/docker_volumes"; : >"$tmp_dir/dv/docker_volumes/v.tar.gz"
 _restore_layout_ok "$tmp_dir/dv" || fail "a Docker-volumes-only backup was refused"
 mkdir -p "$tmp_dir/dv/files"
 ! _restore_layout_ok "$tmp_dir/dv" || fail "a migration layout passed"
+mkdir -p "$tmp_dir/old/psm_config" "$tmp_dir/old/xray"
+! _restore_layout_ok "$tmp_dir/old" || fail "a backup from before roomkey's names passed"
 # … a damaged volume archive leaves the live volume as it was; a good one
 # replaces it (the helper container's command, run here with its mounts mapped)
 VOL="$tmp_dir/vol"; mkdir -p "$VOL"; echo keep >"$VOL/data"
