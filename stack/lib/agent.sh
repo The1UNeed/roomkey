@@ -15,7 +15,7 @@
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-RK_AGENT_VERSION="0.17.0"
+RK_AGENT_VERSION="0.18.0"
 RK_AGENT_BIN="/usr/local/bin/roomkey-agent"
 RK_AGENT_CFG="/etc/roomkey/agent.json"
 RK_AGENT_SERVICE="roomkey-agent"

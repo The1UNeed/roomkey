@@ -733,18 +733,18 @@ await sync({ results: [{ task_id: updAgain.id, ok: true, output: { from: '0.14.0
 // its first sync is told to slow down: the version it brought still counts
 d1(`UPDATE servers SET sync_count = 500, sync_window = datetime('now') WHERE id = ${srv.data.id}`)
 const slowed = await fetch(PUBLIC + '/api/agent/sync', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${agentToken}` },
-  body: JSON.stringify({ agent_version: '0.17.0', hostname: 'hk1', stack_version: '2026-11-25 half', results: [] }) })
+  body: JSON.stringify({ agent_version: '0.18.0', hostname: 'hk1', stack_version: '2026-11-25 half', results: [] }) })
 ok(slowed.status === 429, 'the new roomkey-agent\'s first sync is told to slow down', slowed.status)
 d1(`UPDATE servers SET sync_count = 0, sync_window = NULL WHERE id = ${srv.data.id}`)
-await sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half' })
+await sync({ agent_version: '0.18.0', stack_version: '2026-11-25 half' })
 ok((await taskOf(updAgain.id)).status === 'done', 'the new roomkey-agent checks in: done')
 const many = [...Array.from({ length: 150 }, (_, i) => 900001 + i), updAgain.id]
 ok((await admin('GET', `/api/tasks?follow=${many.join(',')}`)).data.some((x) => x.id === updAgain.id), 'a page may follow any number of tasks')
 ok(!(await admin('GET', '/api/tasks')).data.some((x) => x.kind === 'agent.update'), 'an update that ended is listed only for a page that follows it')
 ok(!('already' in (await upgradeHk1()).data), 'and the server can be updated again')
-await sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half' })
+await sync({ agent_version: '0.18.0', stack_version: '2026-11-25 half' })
 const updSame = inbox.findLast((t) => t.kind === 'agent.update')
-await sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half', results: [{ task_id: updSame.id, ok: true, output: { from: '0.17.0' } }] })
+await sync({ agent_version: '0.18.0', stack_version: '2026-11-25 half', results: [{ task_id: updSame.id, ok: true, output: { from: '0.18.0' } }] })
 backdate(updSame.id, 4)
 inst = await taskOf(updSame.id)
 ok(inst.status === 'done' && inst.error === 'unchanged', 'nothing to install: it ends by itself, as unchanged', JSON.stringify(inst))
@@ -761,9 +761,9 @@ ok(edits.filter((x) => x.status === 200).length === 1 && edits.filter((x) => x.s
   'four changes to a node at once: one goes out, the others are refused', JSON.stringify(edits.map((x) => x.status)))
 ok((await admin('GET', '/api/tasks')).data.filter((x) => x.kind === 'node.update' && x.node_id === onHk.id).length === 1, '…and the server gets one')
 const changeT = await take('node.update')
-await sync({ agent_version: '0.17.0', results: [{ task_id: changeT.id, ok: true }] })
+await sync({ agent_version: '0.18.0', results: [{ task_id: changeT.id, ok: true }] })
 // a user list the server answered but did not take is not shown as done
-const syncUp = (extra = {}) => sync({ agent_version: '0.17.0', stack_version: '2026-11-25 half', ...extra })
+const syncUp = (extra = {}) => sync({ agent_version: '0.18.0', stack_version: '2026-11-25 half', ...extra })
 await syncUp()
 const aliceId = (await users()).alice.id
 await admin('POST', `/api/users/${aliceId}/reset-credentials`)

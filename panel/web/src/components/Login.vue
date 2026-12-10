@@ -13,14 +13,16 @@ const emit = defineEmits<{ (e: 'done'): void }>()
 const username = ref('')
 const password = ref('')
 const error = ref('')
-const busy = computed(() => isRunning('login'))
+const mark = ref<MarkState>('idle')
+// locked until the key has turned and the page opens, not only while the request runs
+const busy = computed(() => isRunning('login') || mark.value === 'unlock')
 const field = ref<HTMLInputElement | null>(null)
 const ready = () => !!password.value && (!props.usernameRequired || !!username.value.trim())
 // the mark above the form: it circles while signing in, then turns the key (or shows it red)
-const mark = ref<MarkState>('idle')
 const onMarkEnd = (s: MarkState) => { if (s === 'unlock') emit('done') }
 
 async function submit() {
+  if (busy.value) return
   await runAction('login', t('登录'), async () => {
     error.value = ''
     mark.value = 'loading'

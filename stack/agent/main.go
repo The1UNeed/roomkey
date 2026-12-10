@@ -48,7 +48,7 @@ import (
 	"time"
 )
 
-const agentVersion = "0.17.0"
+const agentVersion = "0.18.0"
 
 const (
 	commandTimeout  = 120 * time.Second // one roomkey command

@@ -41,8 +41,9 @@ const flag = (cc: string | null) => (cc && /^[A-Z]{2}$/.test(cc) ? String.fromCo
 const add = reactive({ open: false, name: '', note: '', error: '' })
 /** One change at a time per server (its task, if it has one, is underWay). */
 const keyOf = (s: { id: number }) => `server:${s.id}`
-const command = ref<{ server: string; id: number; text: string; joining: boolean } | null>(null)
-const joinedNow = computed(() => !!command.value && servers.value.some((s) => s.id === command.value!.id && s.status === 'online'))
+const command = ref<{ server: string; id: number; text: string; joining: boolean; joined?: boolean } | null>(null)
+// seen online once: joined, even if it goes offline again while the dialog is open (the row shows that)
+watch(() => !!command.value && servers.value.some((s) => s.id === command.value!.id && s.status === 'online'), (on) => { if (on && command.value) command.value.joined = true })
 const submitAdd = () => runAction('server:new', t('添加服务器'), async () => {
   add.error = ''
   try {
@@ -361,8 +362,8 @@ const counts = computed(() => ({
       <p style="margin-top: 0">{{ t('在 {name} 上以 root 执行：', { name: command.server }) }}</p>
       <InstallCommand :command="command.text" />
       <p v-if="command.joining" class="join-wait" data-test="join-wait">
-        <RkMark class="inline-mark" :state="joinedNow ? 'done' : 'loading'" decorative />
-        {{ joinedNow ? t('{name} 已接入', { name: command.server }) : t('等 {name} 接入…', { name: command.server }) }}
+        <RkMark class="inline-mark" :state="command.joined ? 'done' : 'loading'" decorative />
+        {{ command.joined ? t('{name} 已接入', { name: command.server }) : t('等 {name} 接入…', { name: command.server }) }}
       </p>
       <p class="help">{{ t('24 小时内有效，只能用一次；再点“安装命令”看到的还是这一条。命令里的令牌能让一台机器以这台服务器的身份接入，不要外传。') }}</p>
     </div>

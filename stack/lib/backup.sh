@@ -258,6 +258,8 @@ do_restore() {
 _restore_layout_ok() {   # <dir>
     local d="$1" n
     [[ -e "$d/manifest.json" || -e "$d/SHA256SUMS" || -d "$d/files" || -d "$d/config" ]] && return 1
+    # from before roomkey had its own names: its cores would come back without their store
+    [[ -d "$d/psm_config" && ! -d "$d/rk_config" ]] && return 1
     for n in xray hysteria rk_config ssl docker_compose docker_volumes; do [[ -d "$d/$n" ]] && return 0; done
     return 1
 }
