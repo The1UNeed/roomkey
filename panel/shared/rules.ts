@@ -1,7 +1,7 @@
 // Routing rules: a named rule set the admin writes once, in one simple form,
-// and gives to users and shared subscriptions. Each client then gets the same
-// rules in its own syntax, ahead of its template's rules (so they win), where
-// the template has a {{rules}} line.
+// and gives to users and shared subscriptions. Each client gets the portable
+// rules in its own syntax at {{rules}}. Clash also gets PROCESS-NAME, literal
+// +. domains and MATCH.
 //
 //   DOMAIN-SUFFIX,netflix.com,PROXY
 //   DOMAIN,login.example.com,DIRECT
@@ -12,8 +12,9 @@
 // PROXY is the template's main group (roomkey's own: "roomkey"). Every value is checked to a narrow pattern: it is
 // written into YAML, JSON and conf files, so nothing else may reach them.
 
-export const RULE_TYPES = ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6', 'GEOIP'] as const
+export const RULE_TYPES = ['DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD', 'IP-CIDR', 'IP-CIDR6', 'GEOIP', 'PROCESS-NAME', 'MATCH'] as const
 export type RuleType = (typeof RULE_TYPES)[number]
+type PortableType = Exclude<RuleType, 'PROCESS-NAME' | 'MATCH'>
 export const RULE_POLICIES = ['PROXY', 'DIRECT', 'REJECT'] as const
 export type RulePolicy = (typeof RULE_POLICIES)[number]
 export type Rule = { type: RuleType; value: string; policy: RulePolicy; noResolve: boolean }
@@ -21,16 +22,17 @@ export type Rule = { type: RuleType; value: string; policy: RulePolicy; noResolv
 /** What a new rule set starts from (the page shows it in its language). */
 export const RULES_EXAMPLE_ZH = '# 一行一条：类型,值,策略。策略：PROXY（走代理）、DIRECT（直连）、REJECT（拦截）\n# 写在前面的先匹配；没匹配到的照模板里的规则走\nDOMAIN-SUFFIX,netflix.com,PROXY\nDOMAIN-SUFFIX,bilibili.com,DIRECT\nDOMAIN-KEYWORD,adservice,REJECT\nDOMAIN,login.example.com,DIRECT\nIP-CIDR,192.168.0.0/16,DIRECT,no-resolve\nGEOIP,JP,PROXY\n'
 
-export const MAX_RULES = 2000
-export const MAX_RULES_CHARS = 100_000
+export const MAX_RULES = 10_000
+export const MAX_RULES_CHARS = 500_000
 
-export type RuleProblemCode = 'fields' | 'type' | 'value' | 'policy' | 'option' | 'too_many' | 'too_long'
+export type RuleProblemCode = 'fields' | 'type' | 'value' | 'policy' | 'option' | 'match' | 'too_many' | 'too_long'
 export type RuleProblem = { line: number; code: RuleProblemCode; text: string }
 
 /** What each problem says, in Chinese; {n} is the line, {v} what was written there. */
 export const RULE_PROBLEM_ZH: Record<RuleProblemCode, string> = {
   fields: '第 {n} 行：写成 类型,值,策略（例如 DOMAIN-SUFFIX,netflix.com,PROXY）',
-  type: '第 {n} 行：没有 {v} 这种规则，可用 DOMAIN、DOMAIN-SUFFIX、DOMAIN-KEYWORD、IP-CIDR、IP-CIDR6、GEOIP',
+  type: '第 {n} 行：没有 {v} 这种规则，可用 DOMAIN、DOMAIN-SUFFIX、DOMAIN-KEYWORD、IP-CIDR、IP-CIDR6、GEOIP、PROCESS-NAME、MATCH',
+  match: '第 {n} 行：MATCH 只写一次，放在最后，例如 MATCH,PROXY',
   value: '第 {n} 行：{v} 不是有效的值',
   policy: '第 {n} 行：策略 {v} 不认识，可用 PROXY、DIRECT、REJECT',
   option: '第 {n} 行：最后一项只能是 no-resolve（只用于 IP-CIDR、IP-CIDR6、GEOIP）',
@@ -86,15 +88,17 @@ const GEOIP_CODES = new Set((
 ).split(' '))
 
 /** The value of a rule, normalised, or null when it is not one. */
-function cleanValue(type: RuleType, raw: string): string | null {
+function cleanValue(type: Exclude<RuleType, 'MATCH'>, raw: string): string | null {
   const v = raw.trim().toLowerCase()
   switch (type) {
-    case 'DOMAIN': return DOMAIN_RE.test(v) ? v : null
+    // Mihomo compares DOMAIN literally, even if the value starts with "+.".
+    case 'DOMAIN': return DOMAIN_RE.test(v.replace(/^\+\./, '')) ? v : null
     case 'DOMAIN-SUFFIX': {
       const s = v.replace(/^\*?\./, '')
       return DOMAIN_RE.test(s) ? s : null
     }
     case 'DOMAIN-KEYWORD': return KEYWORD_RE.test(v) ? v : null
+    case 'PROCESS-NAME': return /^[a-z0-9_][a-z0-9_.%+ -]{0,254}$/i.test(raw) ? raw : null
     case 'IP-CIDR': return cidr(v, false)
     case 'IP-CIDR6': return cidr(v, true)
     case 'GEOIP': {
@@ -109,19 +113,28 @@ export function parseRules(body: string): { rules: Rule[]; problems: RuleProblem
   const rules: Rule[] = []
   const problems: RuleProblem[] = []
   if (body.length > MAX_RULES_CHARS) return { rules, problems: [{ line: 0, code: 'too_long', text: String(MAX_RULES_CHARS) }] }
-  const lines = body.split(/\r?\n/)
-  lines.forEach((raw, i) => {
-    const line = raw.trim()
+  let header = false
+  body.split(/\r?\n/).forEach((raw, i) => {
+    let line = raw.trim()
     if (!line || line.startsWith('#') || line.startsWith('//') || line.startsWith(';')) return
+    // Also accept a pasted Clash rules list. Only read scalar lines, never
+    // arbitrary YAML (a whole subscription can contain credentials).
+    if (line === 'rules:' && !header && !rules.length) { header = true; return }
+    if (/^-\s/.test(line)) line = line.slice(1).trim().replace(/^(["'])(.*)\1$/, '$2')
     const n = i + 1
     const f = line.split(',').map((x) => x.trim())
-    if (f.length < 3 || f.length > 4 || f.some((x) => !x)) { problems.push({ line: n, code: 'fields', text: line }); return }
-    const type = f[0].toUpperCase() as RuleType
+    let type = f[0].toUpperCase() as RuleType
+    if (rules.at(-1)?.type === 'MATCH' || (type === 'MATCH' && f.length !== 2)) {
+      problems.push({ line: n, code: 'match', text: line }); return
+    }
+    if ((type !== 'MATCH' && f.length < 3) || f.length > 4 || f.some((x) => !x)) { problems.push({ line: n, code: 'fields', text: line }); return }
     if (!RULE_TYPES.includes(type)) { problems.push({ line: n, code: 'type', text: f[0] }); return }
-    const value = cleanValue(type, f[1])
+    if (type === 'IP-CIDR' && f[1].includes(':')) type = 'IP-CIDR6'
+    const value = type === 'MATCH' ? '' : cleanValue(type, f[1])
     if (value === null) { problems.push({ line: n, code: 'value', text: f[1] }); return }
-    const policy = f[2].toUpperCase() as RulePolicy
-    if (!RULE_POLICIES.includes(policy)) { problems.push({ line: n, code: 'policy', text: f[2] }); return }
+    const target = type === 'MATCH' ? f[1] : f[2]
+    const policy = target.toUpperCase() as RulePolicy
+    if (!RULE_POLICIES.includes(policy)) { problems.push({ line: n, code: 'policy', text: target }); return }
     let noResolve = false
     if (f.length === 4) {
       if (f[3].toLowerCase() !== 'no-resolve' || !['IP-CIDR', 'IP-CIDR6', 'GEOIP'].includes(type)) {
@@ -141,11 +154,11 @@ export type RuleFormat = 'clash' | 'stash' | 'singbox' | 'surge' | 'quanx' | 'lo
 /** The proxy group PROXY means in roomkey's own templates. */
 export const PROXY_GROUP = 'roomkey'
 
-const QX_TYPE: Record<RuleType, string> = {
+const QX_TYPE: Record<PortableType, string> = {
   'DOMAIN': 'host', 'DOMAIN-SUFFIX': 'host-suffix', 'DOMAIN-KEYWORD': 'host-keyword',
   'IP-CIDR': 'ip-cidr', 'IP-CIDR6': 'ip6-cidr', 'GEOIP': 'geoip',
 }
-const SB_FIELD: Record<Exclude<RuleType, 'GEOIP'>, string> = {
+const SB_FIELD: Record<Exclude<PortableType, 'GEOIP'>, string> = {
   'DOMAIN': 'domain', 'DOMAIN-SUFFIX': 'domain_suffix', 'DOMAIN-KEYWORD': 'domain_keyword', 'IP-CIDR': 'ip_cidr', 'IP-CIDR6': 'ip_cidr',
 }
 
@@ -158,8 +171,14 @@ export const geoipTag = (cc: string) => `geoip-${cc.toLowerCase()}`
  * the same kind and policy share one sing-box object.
  */
 export function ruleLines(format: RuleFormat, rules: Rule[], proxy = PROXY_GROUP): string[] {
-  if (format === 'singbox') return singboxRules(rules, proxy)
-  return rules.map((r) => {
+  if (format === 'clash') return rules.map((r) => {
+    const policy = r.policy === 'PROXY' ? proxy : r.policy
+    return r.type === 'MATCH' ? `- MATCH,${policy}` : `- ${r.type},${r.value},${policy}${r.noResolve ? ',no-resolve' : ''}`
+  })
+  const portable = rules.filter((r): r is Rule & { type: PortableType } =>
+    r.type !== 'MATCH' && r.type !== 'PROCESS-NAME' && !(r.type === 'DOMAIN' && r.value.startsWith('+.')))
+  if (format === 'singbox') return singboxRules(portable, proxy)
+  return portable.map((r) => {
     if (format === 'quanx') {
       const policy = r.policy === 'PROXY' ? proxy : r.policy.toLowerCase()
       return `${QX_TYPE[r.type]}, ${r.type === 'GEOIP' ? r.value.toLowerCase() : r.value}, ${policy}`
@@ -168,22 +187,22 @@ export function ruleLines(format: RuleFormat, rules: Rule[], proxy = PROXY_GROUP
     const policy = r.policy === 'PROXY' ? proxy : r.policy
     const type = format === 'shadowrocket' && r.type === 'IP-CIDR6' ? 'IP-CIDR' : r.type
     const line = `${type},${r.value},${policy}${r.noResolve ? ',no-resolve' : ''}`
-    return format === 'clash' || format === 'stash' ? `- ${line}` : line
+    return format === 'stash' ? `- ${line}` : line
   })
 }
 
-function singboxRules(rules: Rule[], proxy: string): string[] {
-  const out: { key: string; field: string; values: string[]; policy: RulePolicy }[] = []
+function singboxRules(rules: (Rule & { type: PortableType })[], proxy: string): string[] {
+  const out: { key: string; field: string; values: Set<string>; policy: RulePolicy }[] = []
   for (const r of rules) {
     const field = r.type === 'GEOIP' ? 'rule_set' : SB_FIELD[r.type]
     const value = r.type === 'GEOIP' ? geoipTag(r.value) : r.value
     const key = `${field}|${r.policy}`
     const last = out[out.length - 1]
-    if (last?.key === key) { if (!last.values.includes(value)) last.values.push(value) }
-    else out.push({ key, field, values: [value], policy: r.policy })
+    if (last?.key === key) last.values.add(value)
+    else out.push({ key, field, values: new Set([value]), policy: r.policy })
   }
   return out.map((g) => JSON.stringify({
-    [g.field]: g.values,
+    [g.field]: [...g.values],
     ...(g.policy === 'REJECT' ? { action: 'reject' } : { outbound: g.policy === 'DIRECT' ? 'direct' : proxy }),
   }))
 }

@@ -34,6 +34,12 @@ describe('routing rules in the built-in templates', () => {
   - GEOSITE,category-ads-all,REJECT`)
   })
 
+  it('leaves a saved copy of the Clash template intact after MATCH', () => {
+    const rules = parseRules('MATCH,DIRECT').rules
+    const template = BUILTIN_TEMPLATES.clash.body
+    expect(build('clash', { template, rules })).toContain('  - MATCH,DIRECT\n  - GEOSITE,category-ads-all,REJECT')
+  })
+
   it('sing-box: still valid JSON, the rules after DNS hijacking, and the GEOIP rule set defined once', () => {
     for (const r of [[], rules]) JSON.parse(build('singbox', { rules: r }))
     const sb = JSON.parse(build('singbox', { rules }))
@@ -45,7 +51,9 @@ describe('routing rules in the built-in templates', () => {
     const tags = sb.route.rule_set.map((x: { tag: string }) => x.tag)
     expect(tags.filter((x: string) => x === 'geoip-jp')).toHaveLength(1)
     // one the template has already is not defined twice
-    const cn = JSON.parse(build('singbox', { rules: parseRules('GEOIP,CN,DIRECT').rules }))
+    const cn = JSON.parse(build('singbox', { rules: parseRules('PROCESS-NAME,app.exe,DIRECT\nGEOIP,CN,DIRECT\nMATCH,PROXY').rules }))
+    expect(cn.route.rules[2]).toEqual({ rule_set: ['geoip-cn'], outbound: 'direct' })
+    expect(cn.route.rules[3].action).toBe('reject')
     expect(cn.route.rule_set.filter((x: { tag: string }) => x.tag === 'geoip-cn')).toHaveLength(1)
   })
 

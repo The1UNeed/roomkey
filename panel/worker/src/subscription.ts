@@ -7,7 +7,7 @@
 // the display name it was given, as it is.
 
 import { flagOf } from '../../shared/protocols'
-import { BUILTIN_TEMPLATES, linkProxy, renderTemplate, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
+import { linkProxy, renderTemplate, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
 import type { Rule } from '../../shared/rules'
 
 export type SubNode = {
@@ -143,7 +143,7 @@ export function buildSubscription(format: Format, nodes: SubNode[], selfUrl: str
   nodes = uniqueNames(nodes)
   if (format === 'uri') return { body: b64(uriList(nodes).join('\n')), type: 'text/plain; charset=utf-8', ext: 'txt' }
   if (format === 'provider') return { body: providerYaml(nodes), type: 'text/yaml; charset=utf-8', ext: 'yaml' }
-  const body = renderTemplate(format, opts.template ?? BUILTIN_TEMPLATES[format].body,
+  const body = renderTemplate(format, opts.template,
     { name: opts.name ?? 'roomkey', selfUrl, nodes, displayName, surgeLineOf, rules: opts.rules })
   return { body, ...CONTENT[format] }
 }

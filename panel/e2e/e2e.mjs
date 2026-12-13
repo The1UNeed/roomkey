@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { NEXT_VERSION, PANEL_VERSION } from './versions.mjs'
 // `npm run e2e` (e2e/run.sh).
 // End-to-end against `wrangler dev` (local D1) and a mock of Cloudflare's and
@@ -235,13 +236,28 @@ ok((await fetch(`${PUBLIC}/sub/not-a-real-token-but-long-enough-123`)).status ==
   ok(sharedClash.includes('  - DOMAIN-SUFFIX,netflix.com,DIRECT'), 'the shared subscription’s Clash profile has the rules')
   const listed = (await admin('GET', '/api/rule-sets')).data.find((x) => x.id === set.data.id)
   ok(listed.users === 1 && listed.subscriptions === 1 && listed.rules === 3, 'the list says who routes with it', JSON.stringify(listed))
-  ok((await admin('GET', '/api/backup')).data.includes('INSERT OR REPLACE INTO rule_sets'), 'the backup keeps the rule sets')
+
+  const domains = Array.from({ length: 5380 }, (_, i) => `  - DOMAIN-SUFFIX,site${i}.example.com,PROXY`)
+  const large = ["# user's list", 'rules:', ...domains, '  - PROCESS-NAME,Surge 2,DIRECT', '  - IP-CIDR,::1/128,DIRECT', '  - GEOIP,CN,DIRECT', '  - MATCH,PROXY'].join('\n')
+  const edited = await admin('PUT', `/api/rule-sets/${set.data.id}`, { body: large })
+  ok(edited.status === 200 && edited.data.body === large, 'a pasted Clash list of 5,384 rules saves and reopens intact')
+  const aliceClash = () => fetch(`${PUBLIC}/sub/${aliceTok}?format=clash`).then((x) => x.text())
+  const full = await aliceClash()
+  const expected = [...domains.map((d) => d.replace(',PROXY', ',roomkey')), '  - PROCESS-NAME,Surge 2,DIRECT', '  - IP-CIDR6,::1/128,DIRECT', '  - GEOIP,CN,DIRECT', '  - MATCH,roomkey']
+  ok(full.split('\nrules:\n')[1] === expected.join('\n') + '\n', 'Clash gets every rule in order and a single final MATCH')
+  const statements = (await admin('GET', '/api/backup')).data.split(';\n').filter((s) => /^(INSERT OR REPLACE INTO|UPDATE) rule_sets /.test(s))
+  const restored = new DatabaseSync(':memory:')
+  restored.exec('CREATE TABLE rule_sets (id INTEGER PRIMARY KEY, name TEXT, body TEXT, created_at TEXT, updated_at TEXT)')
+  for (const statement of statements) restored.exec(statement)
+  ok(statements.every((s) => Buffer.byteLength(s) < 100000) && restored.prepare('SELECT body FROM rule_sets WHERE id = ?').get(set.data.id)?.body === large,
+    'the backup restores the entire rule set in D1-sized statements')
+  restored.close()
 
   // deleted: whoever used it routes with no rules of their own
   ok((await admin('DELETE', `/api/rule-sets/${set.data.id}`)).status === 204, 'a rule set is deleted')
   ok((await admin('GET', `/api/users/${alice.data.id}`)).data.rule_set_id === null, 'and taken off alice')
   ok((await admin('GET', '/api/subscriptions')).data.find((x) => x.id === shared.data.id).rule_set_id === null, 'and off the shared subscription')
-  ok(!(await fetch(`${PUBLIC}/sub/${aliceTok}`, { headers: { 'User-Agent': 'clash-verge/v2.4.3' } }).then((x) => x.text())).includes('netflix.com,DIRECT'), 'her profile no longer has the rules')
+  ok(!(await aliceClash()).includes('site0.example.com'), 'her profile no longer has the rules')
   await admin('DELETE', `/api/subscriptions/${shared.data.id}`)
 }
 
