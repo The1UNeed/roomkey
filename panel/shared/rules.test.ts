@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseRules, ruleLines, ruleProblemText } from './rules'
+import { MAX_RULES, MAX_RULES_CHARS, parseRules, ruleLines, ruleProblemText } from './rules'
 
 const ok = (body: string) => {
   const r = parseRules(body)
@@ -45,9 +45,41 @@ GEOIP,UK,DIRECT`)).toEqual([
     for (const cc of ['ZZ', 'EU', 'BV', 'j1']) expect(parseRules(`GEOIP,${cc},PROXY`).problems, cc).toHaveLength(1)
   })
 
-  it('is limited in size', () => {
-    expect(parseRules(Array(2001).fill('DOMAIN,a.com,PROXY').join('\n')).problems.map((p) => p.code)).toEqual(['too_many'])
-    expect(parseRules('#'.repeat(100_001)).problems.map((p) => p.code)).toEqual(['too_long'])
+  it('accepts large lists and enforces both limits at the boundary', () => {
+    const full = '- DOMAIN-SUFFIX,example.com,PROXY\n'.repeat(MAX_RULES)
+    expect(ok(full.padEnd(MAX_RULES_CHARS, ' '))).toHaveLength(MAX_RULES)
+    expect(parseRules(full + 'DOMAIN,a.com,PROXY').problems.map((p) => p.code)).toEqual(['too_many'])
+    expect(parseRules('#'.repeat(MAX_RULES_CHARS + 1)).problems.map((p) => p.code)).toEqual(['too_long'])
+  })
+
+  it('reads Clash list items, preserving order, process case and the final policy', () => {
+    const list = ok(`# export
+rules:
+  - 'DOMAIN-SUFFIX,Example.com,PROXY'
+  - "PROCESS-NAME,Surge 2,DIRECT"
+  - PROCESS-NAME,Surge%202,DIRECT
+  - IP-CIDR,fc00::/7,DIRECT,no-resolve
+  - DOMAIN,+.lan,DIRECT
+  - GEOIP,CN,DIRECT
+  - MATCH,PROXY
+# end`)
+    expect(ruleLines('clash', list)).toEqual([
+      '- DOMAIN-SUFFIX,example.com,roomkey', '- PROCESS-NAME,Surge 2,DIRECT', '- PROCESS-NAME,Surge%202,DIRECT',
+      '- IP-CIDR6,fc00::/7,DIRECT,no-resolve', '- DOMAIN,+.lan,DIRECT', '- GEOIP,CN,DIRECT', '- MATCH,roomkey',
+    ])
+    for (const format of ['stash', 'singbox', 'surge', 'quanx', 'loon', 'shadowrocket'] as const) {
+      expect(ruleLines(format, list)).toEqual(ruleLines(format, [list[0], list[3], list[5]]))
+    }
+  })
+
+  it('keeps source line numbers and rejects invalid YAML items and misplaced fallbacks', () => {
+    const bad = parseRules('rules:\r\n  - DOMAIN,a.com,DIRECT\r\n  - PROCESS-NAME,bad#name,DIRECT\r\n  - MATCH,AI')
+    expect(bad.problems.map((p) => [p.line, p.code])).toEqual([[3, 'value'], [4, 'policy']])
+    for (const line of ['MATCH,PROXY,no-resolve', 'MATCH,DIRECT\nMATCH,DIRECT', 'MATCH,PROXY\nDOMAIN,a.com,DIRECT',
+      '- DOMAIN,+..example.com,DIRECT', '- PROCESS-NAME,a",PROXY', 'proxies:\n- DOMAIN,a.com,DIRECT',
+      '- PROCESS-NAME,app,PROXY,no-resolve', '- IP-CIDR,::1/129,DIRECT', '- DOMAIN,a.com,CustomGroup']) {
+      expect(parseRules(line).problems, line).toHaveLength(1)
+    }
   })
 })
 

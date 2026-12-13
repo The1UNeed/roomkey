@@ -1328,8 +1328,14 @@ export function registerRoutes(app: App, deps: Deps) {
       if (t === 'nodes') rows = rows.map((r) => ['queued', 'deleting', 'pending'].includes(String(r.status))
         ? { ...r, status: creating.has(Number(r.id)) ? 'failed' : 'applied', last_error: RESTORE_NOTE } : r)
       for (const r of rows) {
+        // D1 can store a large rule set in a bound value, but each statement
+        // in a SQL restore must fit in 100 KB. Allow four bytes per code point.
+        const chunks = t === 'rule_sets' && typeof r.body === 'string' && r.body.length > 24_000
+          ? r.body.match(/.{1,24000}/gsu)! : []
+        if (chunks.length) r.body = chunks.shift()
         const cols = Object.keys(r)
         lines.push(`INSERT OR REPLACE INTO ${t} (${cols.join(', ')}) VALUES (${cols.map((k) => sqlLit(r[k])).join(', ')});`)
+        for (const chunk of chunks) lines.push(`UPDATE rule_sets SET body = body || ${sqlLit(chunk)} WHERE id = ${sqlLit(r.id)};`)
       }
     }
     await audit(c.env, 'backup.export', '', '')

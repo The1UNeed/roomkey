@@ -33,7 +33,16 @@ let rsOpened = 0 // which opening of the editor this is: a save closes only its 
 const rsEditing = computed(() => rs.id > 0)
 // checked as it is typed, by the same reader the Worker uses
 const parsed = computed(() => parseRules(rs.body))
-const problems = computed(() => parsed.value.problems.map((p) => ruleProblemText(p, t)))
+const canSave = computed(() => !!rs.name.trim() && parsed.value.rules.length > 0 && !parsed.value.problems.length)
+const clashHelp = computed(() => {
+  const { rules } = parsed.value
+  const n = rules.filter((r) => r.type === 'PROCESS-NAME').length
+  return [
+    n && t('只有 Clash 会收到这 {n} 条进程规则（PROCESS-NAME）。', { n }),
+    rules.some((r) => r.type === 'DOMAIN' && r.value.startsWith('+.')) && t('Clash 会精确匹配以 +. 开头的 DOMAIN 值，其他客户端会跳过这些规则。'),
+    rules.at(-1)?.type === 'MATCH' && t('MATCH 在 Clash 中接管所有剩余流量。其他客户端使用模板的兜底规则。'),
+  ].filter(Boolean).join(' ')
+})
 const usedBy = (s: RuleSet) => {
   const parts = [s.users ? t('{n} 个用户', { n: s.users }) : '', s.subscriptions ? t('{n} 个共享订阅', { n: s.subscriptions }) : ''].filter(Boolean)
   return parts.length ? joinList(parts) : t('没有在用')
@@ -43,7 +52,7 @@ function startRuleSet(s?: RuleSet) {
   Object.assign(rs, s ? { open: true, id: s.id, name: s.name, body: s.body, error: '' } : { open: true, id: 0, name: '', body: t(RULES_EXAMPLE_ZH), error: '' })
 }
 async function saveRuleSet() {
-  if (problems.value.length) return
+  if (!canSave.value) return
   const mine = rsOpened
   const name = rs.name.trim()
   await runAction(`ruleset:${rs.id}`, t('保存 {name}', { name: rs.name || t('规则集') }), async () => {
@@ -120,7 +129,7 @@ async function removeTemplate(tp: Template) {
 
 <template>
   <div class="page-head">
-    <div><h1>{{ t('分流规则') }}</h1><p>{{ t('写一份规则集，在用户或共享订阅上选用：Clash、Stash、sing-box、Surge、Quantumult X、Loon 的配置里都会带上，排在内置规则前面；Shadowrocket 也一样，扫码导入的配置里节点和规则都有。') }}</p></div>
+    <div><h1>{{ t('分流规则') }}</h1><p>{{ t('规则决定哪些流量走代理、直连或被拦截。按顺序写成规则集，在「用户」或「共享订阅」里选用。客户端下次更新订阅时生效。') }}</p></div>
     <button class="btn primary" type="button" data-test="ruleset-new" @click="startRuleSet()"><Icon name="plus" />{{ t('新建规则集') }}</button>
   </div>
   <div class="table-wrap section">
@@ -145,7 +154,7 @@ async function removeTemplate(tp: Template) {
   </div>
 
   <div class="page-head" style="margin-top: 36px">
-    <div><h1 style="font-size: 20px">{{ t('订阅模板') }}</h1><p>{{ t('客户端拿到的配置 = 模板 + 节点 + 分流规则集。内置模板带基础分流（广告拦截、AI、流媒体、国内直连）；要整份配置都自己写，复制一份改成自己的，再在用户或共享订阅里选用。') }}</p></div>
+    <div><h1 style="font-size: 20px">{{ t('订阅模板') }}</h1><p v-text="t('模板决定每种客户端的配置，包括策略组、DNS 和默认规则。内置模板先匹配你选的规则集。自定义模板时，单独一行写 {{rules}} 来插入规则集。')"></p></div>
     <button class="btn" type="button" data-test="tpl-new" @click="startNew()"><Icon name="plus" />{{ t('新建模板') }}</button>
   </div>
   <div class="table-wrap">
@@ -164,21 +173,23 @@ async function removeTemplate(tp: Template) {
 
   <Modal v-if="rs.open" :title="rsEditing ? t('编辑规则集 {name}', { name: rs.name }) : t('新建规则集')" size="wide" sticky @close="rs.open = false">
     <template #subtitle>
-      <p>{{ t('一行一条：类型,值,策略。类型：DOMAIN（整个域名）、DOMAIN-SUFFIX（域名及其子域名）、DOMAIN-KEYWORD（域名含这个词）、IP-CIDR、IP-CIDR6、GEOIP（国家代码）；策略：PROXY、DIRECT、REJECT。IP 规则末尾可加 no-resolve。# 开头是注释。') }}</p>
+      <p>{{ t('每行写 类型,值,策略，也可以只粘贴 Clash 的规则列表。请勿粘贴含密码的完整订阅。') }}</p>
+      <p>{{ t('类型可用 DOMAIN、DOMAIN-SUFFIX、DOMAIN-KEYWORD、IP-CIDR、IP-CIDR6、GEOIP。策略可用 PROXY、DIRECT、REJECT。IP 规则末尾可加 no-resolve。# 开头是注释。') }}</p>
     </template>
     <form class="dialog-body" @submit.prevent="saveRuleSet">
       <ul v-if="rs.error" class="errors" data-test="ruleset-errors"><li>{{ rs.error }}</li></ul>
-      <div class="field"><label>{{ t('规则集名称') }}</label><input v-model="rs.name" class="input" maxlength="48" :placeholder="t('例如 流媒体走代理')" data-test="ruleset-name"></div>
+      <div class="field"><label for="ruleset-name">{{ t('规则集名称') }}</label><input id="ruleset-name" v-model="rs.name" class="input" maxlength="48" :placeholder="t('例如 流媒体走代理')" data-test="ruleset-name"></div>
       <div class="field">
-        <label>{{ t('规则') }} <span class="muted small">{{ t('{n} 条', { n: parsed.rules.length }) }}</span></label>
-        <textarea v-model="rs.body" class="input mono" spellcheck="false" data-test="ruleset-body" style="min-height: 320px; white-space: pre"></textarea>
-        <ul v-if="problems.length" class="rule-problems" data-test="ruleset-problems"><li v-for="p in problems.slice(0, 8)" :key="p">{{ p }}</li>
-          <li v-if="problems.length > 8">{{ t('还有 {n} 处问题', { n: problems.length - 8 }) }}</li></ul>
+        <div class="label-row"><label for="ruleset-body">{{ t('规则') }}</label><span class="muted small num">{{ t('{n} 条', { n: parsed.rules.length }) }}</span></div>
+        <textarea id="ruleset-body" v-model="rs.body" class="input mono" spellcheck="false" data-test="ruleset-body" style="min-height: min(320px, 60vw); white-space: pre"></textarea>
+        <ul v-if="parsed.problems.length" class="rule-problems" data-test="ruleset-problems"><li v-for="p in parsed.problems.slice(0, 8)" :key="p.line">{{ ruleProblemText(p, t) }}</li>
+          <li v-if="parsed.problems.length > 8">{{ t('还有 {n} 处问题', { n: parsed.problems.length - 8 }) }}</li></ul>
+        <p v-else-if="clashHelp" class="help">{{ clashHelp }}</p>
       </div>
     </form>
     <template #foot>
       <button class="btn ghost" type="button" @click="rs.open = false">{{ t('取消') }}</button>
-      <button class="btn primary" type="button" :disabled="isRunning(`ruleset:${rs.id}`) || !!problems.length || !parsed.rules.length || !rs.name.trim()" data-test="ruleset-save" @click="saveRuleSet">
+      <button class="btn primary" type="button" :disabled="isRunning(`ruleset:${rs.id}`) || !canSave" data-test="ruleset-save" @click="saveRuleSet">
         <RkMark v-if="isRunning(`ruleset:${rs.id}`)" class="inline-mark" state="loading" mono decorative />{{ isRunning(`ruleset:${rs.id}`) ? t('保存中…') : t('保存') }}</button>
     </template>
   </Modal>

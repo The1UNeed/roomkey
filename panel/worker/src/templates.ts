@@ -297,7 +297,7 @@ function entries(format: TemplateFormat, r: RenderInput): Entry[] {
  *                 whose rule set the template lacks is left out (sing-box would
  *                 not start with a rule set it cannot find).
  */
-export function renderTemplate(format: TemplateFormat, body: string, r: RenderInput): string {
+export function renderTemplate(format: TemplateFormat, template: string | null | undefined, r: RenderInput): string {
   const list = entries(format, r)
   const quoted = format === 'clash' || format === 'stash' || format === 'singbox'
   const each = list.map((e) => (quoted ? JSON.stringify(e.name) : e.name))
@@ -306,6 +306,9 @@ export function renderTemplate(format: TemplateFormat, body: string, r: RenderIn
   const exclude = list.length ? `^(${list.map((e) => esc(e.name)).join('|')})$` : '^$'
   const join = r.selfUrl.includes('?') ? '&' : '?'
   let rules = r.rules ?? []
+  // A complete Clash policy already ends in MATCH. Leave custom templates
+  // intact, but don't append a second, unreachable set of built-in rules.
+  const body = template ?? (format === 'clash' && rules.at(-1)?.type === 'MATCH' ? CLASH_BASE : BUILTIN_TEMPLATES[format].body)
   let ruleSets: string[] = []
   if (format === 'singbox') {
     const defined = (cc: string) => body.includes(`"${geoipTag(cc)}"`)
@@ -347,7 +350,7 @@ export function renderTemplate(format: TemplateFormat, body: string, r: RenderIn
 // ── the built-in templates ───────────────────────────────────────────────────
 const BM = 'https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule'
 
-const CLASH = `# roomkey subscription for mihomo / Clash Meta ({{name}})
+const CLASH_BASE = `# roomkey subscription for mihomo / Clash Meta ({{name}})
 mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -390,7 +393,8 @@ proxy-groups:
 
 rules:
   {{rules}}
-  - GEOSITE,category-ads-all,REJECT
+`
+const CLASH = CLASH_BASE + `  - GEOSITE,category-ads-all,REJECT
   - GEOSITE,openai,AI
   - GEOSITE,anthropic,AI
   - GEOSITE,google-gemini,AI
