@@ -478,7 +478,7 @@ app.post('/api/logout', async (c) => {
 app.get('/api/servers', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT s.id, s.name, ${serverStatusSQL(c.env)} AS status, s.hostname, s.agent_version, s.stack_version, s.note,
-            s.last_seen, s.created_at, s.status_at, s.leave_error, s.last_ip,
+            s.last_seen, s.created_at, s.status_at, s.leave_error, s.last_ip, s.last_ipv4,
             s.asn, s.country, s.dns_name, s.dns_ip, s.dns_error, s.users_error, s.metered_cores,
             (SELECT COUNT(*) FROM nodes n WHERE n.server_id = s.id) AS node_count,
             (SELECT COALESCE(SUM(n.traffic_used), 0) FROM nodes n WHERE n.server_id = s.id) AS traffic_used
@@ -1682,7 +1682,8 @@ function canonicalAddress(address: string): string {
 // Pre-0023 servers only have last_ip, including after a SQL restore. Seed
 // their address history in the first heartbeat batch. Until then the original
 // exports work as-is. A failed or pending edit kept the requested address in
-// the node, so only its saved link knows which address was working.
+// the node, so only its saved link knows which address was working. An IPv4
+// there may be older than last_ip, so it moves to last_ip (as in 0024).
 async function initialAddresses(env: Env, server: ServerRow) {
   if (server.last_ipv4 || server.last_ipv6) return []
   const old = server.last_ip?.toLowerCase()
@@ -1695,7 +1696,8 @@ async function initialAddresses(env: Env, server: ServerRow) {
     .bind(server.id).all<Pick<NodeRow, 'id' | 'address' | 'link_enc'>>()
   for (const n of results) {
     const address = canonicalAddress(n.address)
-    const working = n.link_enc ? linkAddress(await decrypt(env.TOKEN_KEY, n.link_enc).catch(() => '')) : address
+    let working = n.link_enc ? linkAddress(await decrypt(env.TOKEN_KEY, n.link_enc).catch(() => '')) : address
+    if (n.link_enc && working && ipv4(working) && old && ipv4(old) && server.asn !== 13335) working = old
     stmts.push(env.DB.prepare(`UPDATE nodes SET address = CASE WHEN address = ? THEN ? ELSE address END, applied_address = ?
       WHERE id = ? AND applied_address IS NULL`).bind(n.address, address, working && canonicalAddress(working), n.id))
   }

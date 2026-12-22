@@ -221,9 +221,10 @@ ok((await fetch(`${PUBLIC}/sub/not-a-real-token-but-long-enough-123`)).status ==
   ok((await uri(aliceTok)).includes(`@${ip}:443`), 'a rolled-back address edit keeps the last working IP')
   await sync({}, '192.0.2.42')
   ok((await nodeLink(own.data.id)).includes('@192.0.2.42:443'), 'the working link still follows the server after a failed edit')
-  // A pre-0023 backup imported into an initialized panel has only last_ip
-  // and the original encrypted link. The requested address failed above.
-  d1(`UPDATE servers SET last_ip = '203.0.113.7', last_ipv4 = NULL, last_ipv6 = NULL WHERE id = ${srv.data.id};
+  // A pre-0023 panel, or a backup of one, has only last_ip and the original
+  // encrypted link. The requested address failed above, and the server had
+  // already left the link's IP.
+  d1(`UPDATE servers SET last_ip = '203.0.113.70', last_ipv4 = NULL, last_ipv6 = NULL WHERE id = ${srv.data.id};
       UPDATE nodes SET applied_address = NULL WHERE id = ${own.data.id}`)
   ok((await nodeLink(own.data.id)).includes('@203.0.113.7:443'), 'a restored node keeps its working link until the agent returns')
   await sync({}, ip)

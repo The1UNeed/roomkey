@@ -129,7 +129,7 @@ const addressOptions = computed<ComboOption[]>(() => {
 })
 // another IP than the server's is kept as entered, so say that it will not follow
 const otherIp = computed(() => {
-  const ip = server.value?.last_ip, address = form.address.trim()
+  const ip = server.value?.last_ipv4 ?? server.value?.last_ip, address = form.address.trim()
   return ip && ipv4(ip) && ipv4(address) && address !== ip ? ip : ''
 })
 const ownSiteOptions = computed<ComboOption[]>(() => {

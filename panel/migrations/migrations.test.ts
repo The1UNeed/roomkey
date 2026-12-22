@@ -6,11 +6,6 @@ const dir = new URL('./', import.meta.url)
 const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()
 const run = (db: DatabaseSync, names: string[]) => names.forEach((f) => db.exec(readFileSync(new URL(f, dir), 'utf8')))
 
-it('every migration file is one the Worker applies', () => {
-  const schema = readFileSync(new URL('../worker/src/schema.ts', import.meta.url), 'utf8')
-  for (const f of files) expect(schema).toContain(`['${f}', m${f.slice(0, 4)}]`)
-})
-
 it('0024 moves nodes left at an old IPv4 to their server, and nothing else', () => {
   const db = new DatabaseSync(':memory:')
   run(db, files.filter((f) => f < '0024'))

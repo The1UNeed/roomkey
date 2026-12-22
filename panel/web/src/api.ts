@@ -37,7 +37,7 @@ export type Server = {
   /** the cores that count each user's traffic there (JSON list; null: not said yet, Xray only) */
   metered_cores?: string | null
   /** where the agent last synced from, and that network (Cloudflare's view) */
-  last_ip: string | null; asn: number | null; country: string | null
+  last_ip: string | null; last_ipv4: string | null; asn: number | null; country: string | null
   /** roomkey: the host name kept on the server's IPv4 address, and why users did not reach it */
   dns_name: string | null; dns_ip: string | null; dns_error: string | null; users_error: string | null
 }
