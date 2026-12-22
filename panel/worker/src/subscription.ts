@@ -7,6 +7,7 @@
 // the display name it was given, as it is.
 
 import { flagOf } from '../../shared/protocols'
+import { decrypt } from './crypto'
 import { linkProxy, renderTemplate, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
 import type { Rule } from '../../shared/rules'
 
@@ -80,6 +81,66 @@ function unb64(s: string): string {
 const isShareLink = (link: string) => /^[a-z][a-z0-9+.-]*:\/\//i.test(link)
 const isSurgeLine = (link: string) => / = [a-z0-9-]+, /i.test(link) && !isShareLink(link)
 
+function setVmess(link: string, field: 'ps' | 'add', value: string): string {
+  try {
+    const j = JSON.parse(unb64(link.slice('vmess://'.length)))
+    j[field] = value
+    return 'vmess://' + b64(JSON.stringify(j))
+  } catch {
+    return link
+  }
+}
+
+// The same address fields are used to recover the working endpoint of
+// a pre-upgrade edit and to serve an export after a move.
+const URI_HOST = /^([a-z0-9+.-]+:\/\/[^/?#]*@)([^/?#@]+)(?=:\d)/gi
+const SURGE_HOST = /( = [a-z0-9-]+, )([^,]+)(?=,)/gi
+const WG_HOST = /^(Endpoint = )(\S+)(?=:\d+$)/gm
+
+export function linkAddress(link: string): string | null {
+  let host
+  if (link.startsWith('vmess://')) {
+    try { host = JSON.parse(unb64(link.slice(8))).add } catch { return null }
+  } else {
+    const re = isShareLink(link) ? URI_HOST : isSurgeLine(link) ? SURGE_HOST : WG_HOST
+    host = link.matchAll(re).next().value?.[2]
+  }
+  if (typeof host !== 'string') return null
+  host = host.replace(/^\[|\]$/g, '')
+  return /^[a-z0-9.:-]{1,253}$/i.test(host) ? host : null
+}
+
+// An export can predate an IP change or a successful edit, even when it
+// arrives later. Only the dial address comes from the panel. TLS names,
+// paths, ports and keys still come from the agent.
+export function linkAtAddress(link: string, address: string | null): string {
+  if (!address) return link
+  if (link.startsWith('vmess://')) return setVmess(link, 'add', address)
+  const host = address.includes(':') ? `[${address}]` : address
+  if (isShareLink(link)) return link.replace(URI_HOST, `$1${host}`)
+  if (isSurgeLine(link)) return link.replace(SURGE_HOST, `$1${address}`)
+  return link.replace(WG_HOST, `$1${host}`)
+}
+
+export type ExportRow = {
+  applied_address: string | null
+  link_enc: string | null; outbound_enc: string | null; clash_enc: string | null
+}
+
+export async function clientExports(key: string, n: ExportRow) {
+  const link = n.link_enc ? await decrypt(key, n.link_enc) : null
+  const proxy = async (enc: string | null) => {
+    if (!enc) return null
+    const p = JSON.parse(await decrypt(key, enc))
+    if (n.applied_address && p?.server) p.server = n.applied_address
+    return p
+  }
+  return {
+    link: link ? linkAtAddress(link, n.applied_address) : null,
+    outbound: await proxy(n.outbound_enc), clash: await proxy(n.clash_enc),
+  }
+}
+
 /** A node's share link or Surge line under a name; anything else (a wg-quick file) as it is. */
 export function renamed(link: string, name: string): string {
   if (isShareLink(link)) return renameLink(link, name)
@@ -89,15 +150,7 @@ export function renamed(link: string, name: string): string {
 
 /** A share link with its display name set (vmess carries it inside its JSON). */
 export function renameLink(link: string, name: string): string {
-  if (link.startsWith('vmess://')) {
-    try {
-      const j = JSON.parse(unb64(link.slice('vmess://'.length)))
-      j.ps = name
-      return 'vmess://' + b64(JSON.stringify(j))
-    } catch {
-      return link
-    }
-  }
+  if (link.startsWith('vmess://')) return setVmess(link, 'ps', name)
   const hash = link.indexOf('#')
   return (hash < 0 ? link : link.slice(0, hash)) + '#' + encodeURIComponent(name)
 }

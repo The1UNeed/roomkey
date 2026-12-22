@@ -122,7 +122,7 @@ const addressOptions = computed<ComboOption[]>(() => {
   if (!s) return []
   const out: ComboOption[] = []
   if (s.dns_name) out.push({ value: s.dns_name, note: t('域名跟随 IP（推荐）') })
-  if (s.last_ip) out.push({ value: s.last_ip, note: t('服务器 IP') })
+  if (s.last_ip) out.push({ value: s.last_ip, note: t('服务器 IP（自动更新）') })
   if (looksLikeDomain(s.hostname) && s.hostname !== s.dns_name) out.push({ value: s.hostname!, note: t('主机名') })
   return out
 })
@@ -155,7 +155,7 @@ function fillAddress() {
   const best = addressOptions.value[0]?.value ?? ''
   if (!form.address || form.address === autoAddress) { form.address = best; autoAddress = best }
 }
-watch(() => form.server, fillAddress, { immediate: true })
+watch([() => form.server, () => addressOptions.value[0]?.value], fillAddress, { immediate: true })
 function freeName(base: string) {
   const taken = new Set((props.nodes ?? []).filter((n) => n.server_id === form.server).map((n) => n.name))
   for (let i = 1; ; i++) { const n = i === 1 ? base : `${base}-${i}`; if (!taken.has(n)) return n }
@@ -299,7 +299,9 @@ async function submit() {
       if (editing.value) {
         const saved = await api<PanelNode>(`/api/nodes/${props.node!.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ address: input.address, port: input.port, public_port: input.public_port,
+          // An open dialog can outlive an IP change. Only send an address the admin edited.
+          body: JSON.stringify({ address: input.address === props.node!.address ? undefined : input.address,
+            port: input.port, public_port: input.public_port,
             traffic_limit_gb: input.traffic_limit_gb, reset_day: resetDay, labels: input.labels, params: input.params,
             display_name: input.display_name }),
         })

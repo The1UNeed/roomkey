@@ -59,6 +59,10 @@ Then, in the Cloudflare dashboard:
 - **Cloudflare Access** (free for small teams) in front of `admin.example.com`: an e-mail login before the panel's own password. Leave `sub.example.com` open, because clients have to reach it.
 - **Panel address.** In the panel, go to 系统设置 → 面板地址 and set `https://sub.example.com`. Install commands and subscription links use it.
 
+**Changing server IPs.** On each authenticated sync (every 30 seconds when idle by default), the Worker reads the agent's source IP from Cloudflare. If a node uses that server's previous IP directly, the panel updates its address and links. IPv4 and IPv6 are tracked separately. Devices get the new IP on their next subscription refresh. A link copied on its own needs to be copied again. This works without a DNS token.
+
+The panel leaves other IPs and host names as entered. If the agent connects through a gateway with a different outbound IP, use the address clients can reach. To keep a host name pointing at a changing IPv4 address, enable the DNS option below.
+
 `CF_DNS_TOKEN`: create a Cloudflare API token with **Zone · DNS · Edit**, limited to the `example.com` zone, and set `CF_ZONE_ID` to that zone's ID (Overview page, right column). Without `CF_ZONE_ID` the token also needs **Zone · Zone · Read** so the panel can find the zone. The panel then keeps each server's host name (服务器 → ⋯ → 域名跟随 IP) pointing at the server's current IPv4 address, unproxied with TTL 60; after a failed update it waits 10 minutes before trying again.
 
 **Domains.** Put the nodes' host names on a different registered domain from `admin.` and `sub.` (`admin.example.com` and `sub.example.com` for the panel, `n1…nN.<your node domain>` for the servers; the `nN.example.com` names used elsewhere in this guide are just examples). Certificate transparency logs publish every node name, and one blocked suffix should not take out both the nodes and the subscription host you would use to ship replacements. `CF_ZONE_ID` names the nodes' zone.

@@ -96,13 +96,13 @@ ok(agentToken?.length >= 32, 'fake roomkey-agent joins (through the public host 
 
 // ── nodes: REALITY always on its own site; AnyTLS on sing-box ──
 const own = await admin('POST', '/api/nodes', { server_id: srv.data.id, protocol: 'vless', variant: 'vless-reality', engine: 'xray',
-  name: 'hk-reality', address: 'n1.example.com', port: 443, labels: ['hk'], params: { server_name: 'n1.example.com', dest: 'www.cloudflare.com:443' } })
+  name: 'hk-reality', address: '203.0.113.7', port: 443, labels: ['hk'], params: { server_name: 'n1.example.com', dest: 'www.cloudflare.com:443' } })
 ok(own.status === 201, 'REALITY node created', JSON.stringify(own.data))
 const ipOwn = await admin('POST', '/api/nodes', { server_id: srv.data.id, protocol: 'vless', variant: 'vless-reality', engine: 'xray',
   name: 'bad-own', address: '203.0.113.7', port: 8443, params: { server_name: '203.0.113.7' } })
 ok(ipOwn.status === 400 && /不能是 IP/.test(JSON.stringify(ipOwn.data)), 'REALITY refuses an IP as its own domain')
 const layer = await admin('POST', '/api/nodes', { server_id: srv.data.id, protocol: 'vless', variant: 'vless-reality-layer', engine: 'xray',
-  name: 'hk-layer', address: 'n1.example.com', port: 2443, labels: ['x'], params: { server_name: 'n1.example.com' } })
+  name: 'hk-layer', address: '2001:0DB8:0:0:0:0:0:7', port: 2443, labels: ['x'], params: { server_name: 'n1.example.com' } })
 ok(layer.status === 201, 'REALITY + XHTTP node created')
 const anytls = await admin('POST', '/api/nodes', { server_id: srv.data.id, protocol: 'anytls', variant: 'anytls', engine: 'sing-box',
   name: 'hk-anytls', address: 'n1.example.com', port: 8443, labels: ['hk'], params: {} })
@@ -118,15 +118,18 @@ ok(addLayer && addLayer.data.own_site === true && addLayer.data.dest === '127.0.
 const owner = '00000000-0000-4000-8000-000000000000'
 const results = r.tasks.map((t) => {
   if (t.kind === 'node.add' && t.data.tag === 'hk-reality')
-    return { task_id: t.id, ok: true, link: `vless://${owner}@n1.example.com:443?security=reality&sni=n1.example.com&pbk=PUB&sid=01&flow=xtls-rprx-vision#RK-hk`,
-      outbound: { type: 'vless', tag: 'x', server: 'n1.example.com', server_port: 443, uuid: owner }, clash: { type: 'vless', name: 'x', server: 'n1.example.com', port: 443, uuid: owner } }
-  if (t.kind === 'node.add' && t.data.tag === 'hk-layer') return { task_id: t.id, ok: true, link: `vless://${owner}@n1.example.com:2443?security=reality&type=xhttp#L` }
+    return { task_id: t.id, ok: true, link: `vless://${owner}@${t.server}:443?security=reality&sni=n1.example.com&pbk=PUB&sid=01&flow=xtls-rprx-vision#RK-hk`,
+      outbound: { type: 'vless', tag: 'x', server: t.server, server_port: 443, uuid: owner }, clash: { type: 'vless', name: 'x', server: t.server, port: 443, uuid: owner } }
+  if (t.kind === 'node.add' && t.data.tag === 'hk-layer') return { task_id: t.id, ok: true, link: `vless://${owner}@[${t.server}]:2443?security=reality&type=xhttp#L` }
   if (t.kind === 'node.add') return { task_id: t.id, ok: true, link: 'anytls://ownerpass@n1.example.com:8443?sni=n1.example.com&insecure=1#RK-a',
     outbound: { type: 'anytls', tag: 'a', server: 'n1.example.com', server_port: 8443, password: 'ownerpass' } }
   if (t.kind === 'user.sync') return { task_id: t.id, ok: true, output: { status: 'imported', revision: t.data.revision, applied: false, ok: true, conflicts: [] } }
   return { task_id: t.id, ok: true, output: { used_bytes: 0, paused: false } }
 })
-const confirmed = await sync({ results })
+// The IP changed while the agent was creating the node, so its export still has the first IP.
+const confirmed = await sync({ results }, '198.51.100.42')
+const nodeLink = async (id) => (await admin('GET', `/api/nodes/${id}/link`)).data.content
+ok((await nodeLink(own.data.id)).includes('@198.51.100.42:443?security=reality&sni=n1.example.com'), 'the IP on a late node export cannot undo a move')
 const meters = confirmed.tasks.filter((t) => t.kind === 'traffic.set')
 ok(meters.length === 3, 'once each create is confirmed, its metering follows', JSON.stringify(confirmed.tasks.map((t) => t.kind)))
 await sync({ results: meters.map((t) => ({ task_id: t.id, ok: true, output: { used_bytes: 0, paused: false } })) })
@@ -158,7 +161,7 @@ let body = await uri(aliceTok)
 ok(body.includes('127.0.0.1:1') && !body.includes('n1.example.com'), 'before hk1 takes the list: a "nodes coming" placeholder, not dead nodes', body.slice(0, 80))
 await took(us1)
 body = await uri(aliceTok)
-ok(body.startsWith(`vless://${by1.alice.uuid}@n1.example.com:443`) && !body.includes(owner) && !body.includes('anytls://'), "once taken: alice's own UUID, metered node only")
+ok(body.startsWith(`vless://${by1.alice.uuid}@203.0.113.7:443`) && !body.includes(owner) && !body.includes('anytls://'), "once taken: alice's own UUID, metered node only")
 ok(!(await take('user.sync')), 'nothing changed: no second user.sync')
 
 // a list delivered late cannot undo a newer one (roomkey answers "stale"); the panel keeps its numbering
@@ -185,6 +188,50 @@ ok((await page.text()).includes('shadowrocket://config/add/') && /script-src 'no
 const carolPage = await fetch(`${PUBLIC}/sub/${await subOf(carol.data.id)}`, { headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html' } }).then((x) => x.text())
 ok(carolPage.includes('hk1') && carolPage.includes('512.0 MB') && !carolPage.includes('不限流量'), 'a per-server-only user sees that server’s limit, not "unlimited"')
 ok((await fetch(`${PUBLIC}/sub/not-a-real-token-but-long-enough-123`)).status === 404, 'an unknown token is 404')
+
+// ── changing addresses with no DNS token or server work required ──
+{
+  const shared = await admin('POST', '/api/subscriptions', { name: 'moving-ip' })
+  const sharedTok = shared.data.url.split('/sub/')[1]
+  const lastIp = async () => (await admin('GET', '/api/servers')).data.find((s) => s.id === srv.data.id).last_ip
+  await sync({ ip: '192.0.2.12' }, '999.999.999.999')
+  ok(await lastIp() === '203.0.113.7', 'a malformed source IP and an IP in the request body are ignored')
+  await sync({}, '2001:db8::7')
+  await sync({}, '2001:db8::8')
+  ok((await nodeLink(layer.data.id)).includes('@[2001:db8::8]:2443') && (await nodeLink(own.data.id)).includes('@203.0.113.7:443'),
+    'IPv6 changes update IPv6 endpoints only')
+  const ip = '198.51.100.99'
+  const report = await sync({}, ip)
+  ok(await lastIp() === ip && !report.tasks.length, 'a change of server IP queues no extra agent tasks')
+  const nodes = (await admin('GET', '/api/nodes')).data
+  const address = (id) => nodes.find((n) => n.id === id).address
+  ok(address(own.data.id) === ip && address(layer.data.id) === '2001:db8::8' && address(anytls.data.id) === 'n1.example.com',
+    'the dashboard follows IPv4 after an IPv6 fallback and preserves domain names')
+  const userLinks = await uri(aliceTok), sharedLinks = await uri(sharedTok)
+  ok(userLinks.includes(`vless://${by1.alice.uuid}@${ip}:443?security=reality&sni=n1.example.com`) && !userLinks.includes(owner)
+    && sharedLinks.includes(`vless://${owner}@${ip}:443`) && sharedLinks.includes('@n1.example.com:8443'),
+    'personal and shared subscriptions keep their credentials and TLS names at the new IP')
+  const provider = await fetch(`${PUBLIC}/sub/${aliceTok}?format=provider`).then((r) => r.text())
+  const profile = await fetch(`${PUBLIC}/sub/${sharedTok}?format=singbox`).then((r) => r.json())
+  ok(provider.includes(`"server":"${ip}"`) && profile.outbounds.some((p) => p.server === ip && p.server_port === 443),
+    'Clash and sing-box both receive the new IP')
+  await admin('PATCH', `/api/nodes/${own.data.id}`, { address: 'other.example.com', port: 4455 })
+  const edit = (await sync({}, ip)).tasks.find((t) => t.kind === 'node.update')
+  await sync({ results: [{ task_id: edit.id, ok: false, error: 'port in use' }] }, ip)
+  ok((await uri(aliceTok)).includes(`@${ip}:443`), 'a rolled-back address edit keeps the last working IP')
+  await sync({}, '192.0.2.42')
+  ok((await nodeLink(own.data.id)).includes('@192.0.2.42:443'), 'the working link still follows the server after a failed edit')
+  // A pre-0023 backup imported into an initialized panel has only last_ip
+  // and the original encrypted link. The requested address failed above.
+  d1(`UPDATE servers SET last_ip = '203.0.113.7', last_ipv4 = NULL, last_ipv6 = NULL WHERE id = ${srv.data.id};
+      UPDATE nodes SET applied_address = NULL WHERE id = ${own.data.id}`)
+  ok((await nodeLink(own.data.id)).includes('@203.0.113.7:443'), 'a restored node keeps its working link until the agent returns')
+  await sync({}, ip)
+  ok((await nodeLink(own.data.id)).includes(`@${ip}:443`) && (await uri(aliceTok)).includes(`@${ip}:443`)
+    && (await uri(sharedTok)).includes(`@${ip}:443`), 'the first sync after restore updates the working link and both subscriptions')
+  await admin('DELETE', `/api/subscriptions/${shared.data.id}`)
+  await sync()
+}
 
 // ── routing: a rule set given to a user and to a shared subscription, in every client ──
 {
@@ -460,8 +507,14 @@ ok(upd && upd.mount443 === false && upd.recover === true, 'a change of the panel
 ok(upd.data.public_port === 4443, 'the public port is always spelled out (roomkey would keep an old one otherwise)', JSON.stringify(upd.data))
 await sync({ results: [{ task_id: upd.id, ok: false, error: 'port in use' }] })
 ok((await admin('PATCH', `/api/nodes/${own.data.id}`, { port: 4443 })).data.status === 'queued', 'saving the failed edit unchanged sends it again')
-upd = await take('node.update')
-await sync({ results: [{ task_id: upd.id, ok: true, link: 'vless://x@n1.example.com:4443' }] })
+// A local change can request another export while the panel edit is still pending.
+const overlap = await sync({ events: [{ id: 'cc02', kind: 'node.changed', target: 'hk-reality',
+  detail: { core: 'xray', protocol: 'reality', tag: 'hk-reality', changes: { port: 4443 } } }] })
+upd = overlap.tasks.find((t) => t.kind === 'node.update')
+const late = overlap.tasks.find((t) => t.kind === 'node.export')
+await sync({ results: [upd, late].map((t) => ({ task_id: t.id, ok: true, link: `vless://x@${t.server}:4443` })) })
+ok(late.server !== upd.server && (await nodeLink(own.data.id)).includes('@other.example.com:4443'),
+  'a local export queued during an edit cannot undo the new address')
 ok((await admin('PATCH', `/api/nodes/${own.data.id}`, { port: 443 })).status === 200, 'and back to 443')
 upd = await take('node.update')
 await sync({ results: [{ task_id: upd.id, ok: true, link: 'vless://x@n1.example.com:443' }] })

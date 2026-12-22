@@ -10,10 +10,11 @@ import {
   usernameMatches, usernameRequired,
   sessionCookie, syncAdminPassword, tooManyFailures, validSession,
 } from './auth'
-import { buildSubscription, displayName, FORMATS, pickFormat, renamed, type SubNode } from './subscription'
+import { buildSubscription, clientExports, displayName, FORMATS, linkAddress, linkAtAddress, pickFormat, renamed, type ExportRow, type SubNode } from './subscription'
 import { BUILTIN_TEMPLATES, FORMAT_LABELS, NODES_BY_URL, TEMPLATE_FORMATS, type TemplateFormat } from './templates'
 import { chosenTemplate, cleanRuleSetId, cleanTemplateChoices, registerRoutingRoutes, rulesOf } from './routing'
 import { activeFields, currentVariant, findVariant, isSiteDomain, trafficTag, validateNode, type NodeInput } from '../../shared/protocols'
+import { ipv4, ipv6 } from '../../shared/rules'
 import { registerUpdateRoutes, updateCron, type UpdateDeps } from './updates'
 import { endOverdueUpdates, enqueueOnce, finishUpdateStmts, registerTaskRoutes, taskOnceStmt } from './tasks'
 import { applyLeaveUsage, cron as roomkeyCron, onSync as roomkeySync, reconcileUsers, registerRoutes as registerRoomkey, stackRepo, userSubscription, userSyncResult, type Deps } from './roomkey'
@@ -21,7 +22,7 @@ import { applyLeaveUsage, cron as roomkeyCron, onSync as roomkeySync, reconcileU
 // not exported: every export of a Worker's main module is taken for an entrypoint
 // Shown in 系统设置 as 面板版本; bump it whenever the panel gains something, so
 // that it answers "did my deploy take effect?" — the only marker a user has.
-const PANEL_VERSION = '0.14.5'
+const PANEL_VERSION = '0.14.6'
 /** A result the panel could not record (its node is failed; whether it ran on the server is unknown). */
 const UNRECORDED = '面板没能记录这个结果：'
 /** A create the server refused because the same node (or standalone server) is already there, not the panel's: never removed by the panel. */
@@ -76,13 +77,13 @@ type ServerRow = {
   agent_version: string | null; note: string; last_seen: string | null; created_at: string
   stack_version: string | null; status_enc: string | null; status_at: string | null
   leaving: number; leave_error: string | null
-  last_ip: string | null
+  last_ip: string | null; last_ipv4: string | null; last_ipv6: string | null
   asn: number | null; country: string | null; sync_window: string | null; sync_count: number
   check_enc: string | null; check_at: string | null; check_error: string | null
 }
 type NodeRow = {
   id: number; server_id: number; protocol: string; variant: string; engine: string; core_protocol: string
-  name: string; address: string; port: number; public_port: number | null; traffic_limit_gb: number
+  name: string; address: string; applied_address: string | null; port: number; public_port: number | null; traffic_limit_gb: number
   labels: string; params_enc: string; link_enc: string | null; outbound_enc: string | null; clash_enc: string | null
   status: string; last_error: string | null; created_at: string
   traffic_used: number; traffic_paused: number; traffic_at: string | null; reset_day: number
@@ -275,7 +276,7 @@ async function queueExports(env: Env, serverId: number) {
   const { results } = await env.DB.prepare(
     `SELECT * FROM nodes WHERE server_id = ? AND status = 'applied' AND owned = 1 AND engine != 'standalone'`).bind(serverId).all<NodeRow>()
   const stmts = await Promise.all(results.map((n) => taskStmt(env, serverId, n.id,
-    { kind: 'node.export', core: n.engine, protocol: n.core_protocol, tag: n.name, server: n.address, format: linkFormat(n) })))
+    { kind: 'node.export', core: n.engine, protocol: n.core_protocol, tag: n.name, server: n.applied_address ?? n.address, format: linkFormat(n) })))
   if (stmts.length) await env.DB.batch(stmts)
 }
 
@@ -303,7 +304,7 @@ async function displayNameTaken(env: Env, name: string | undefined, id: number |
 
 /** A node row for the list: nothing decrypted (a list of many nodes costs no AES), no link. */
 function listNode(n: NodeRow) {
-  const { params_enc: _p, link_enc: _l, outbound_enc: _o, clash_enc: _c, ...rest } = n
+  const { applied_address: _a, params_enc: _p, link_enc: _l, outbound_enc: _o, clash_enc: _c, ...rest } = n
   return { ...rest, traffic_paused: !!n.traffic_paused, mount_443: !!n.mount_443,
     labels: JSON.parse(n.labels) as string[], has_link: !!n.link_enc }
 }
@@ -736,7 +737,7 @@ app.post('/api/nodes', async (c) => {
     const r = await c.env.DB.prepare(
       `INSERT INTO nodes (server_id, protocol, variant, engine, core_protocol, name, address, port, public_port, traffic_limit_gb, reset_day, labels, params_enc, status, mount_443, display_name)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(server.id, body.protocol, body.variant, v.engine, v.coreProtocol, body.name, body.address, body.port,
+      .bind(server.id, body.protocol, body.variant, v.engine, v.coreProtocol, body.name, canonicalAddress(body.address), body.port,
         // on the shared 443 the node listens on 127.0.0.1 and clients reach 443
         mount443 ? 443 : body.public_port ?? null, body.traffic_limit_gb ?? 0, resetDay, JSON.stringify(cleanLabels(body.labels)),
         await encrypt(c.env.TOKEN_KEY, JSON.stringify(params)), status, mount443 ? 1 : 0, body.display_name ?? '')
@@ -778,7 +779,7 @@ app.patch('/api/nodes/:id', async (c) => {
   const stored = JSON.parse(await decrypt(c.env.TOKEN_KEY, n.params_enc)) as Record<string, unknown>
   const input: NodeInput = {
     protocol: n.protocol, variant: n.variant, engine: n.engine as NodeInput['engine'], name: n.name,
-    address: body.address ?? n.address, port: body.port ?? n.port,
+    address: canonicalAddress(body.address ?? n.address), port: body.port ?? n.port,
     public_port: publicPort,
     traffic_limit_gb: body.traffic_limit_gb ?? n.traffic_limit_gb,
     labels: body.labels ?? JSON.parse(n.labels),
@@ -836,11 +837,12 @@ app.patch('/api/nodes/:id', async (c) => {
     return c.json(await publicNode(c.env, updated))
   }
   const status = joined && (onServer || n.status === 'failed') ? 'queued' : n.status
-  // only from the status read above: of two changes at once, one goes out
+  // Claim the status read above. Keep the last working address across retries until the edit takes.
   const claimed = await c.env.DB.prepare(
-    `UPDATE nodes SET address = ?, port = ?, public_port = ?, traffic_limit_gb = ?, reset_day = ?, labels = ?, params_enc = ?,
+    `UPDATE nodes SET address = COALESCE(?, address),
+            port = ?, public_port = ?, traffic_limit_gb = ?, reset_day = ?, labels = ?, params_enc = ?,
             display_name = ?, status = ?, last_error = NULL WHERE id = ? AND status = ?`)
-    .bind(input.address, input.port, input.public_port ?? null, input.traffic_limit_gb ?? 0, resetDay,
+    .bind(input.address === n.address ? null : input.address, input.port, input.public_port ?? null, input.traffic_limit_gb ?? 0, resetDay,
       JSON.stringify(cleanLabels(input.labels)), await encrypt(c.env.TOKEN_KEY, JSON.stringify(params)), dn, status, n.id, n.status).run()
   if (!claimed.meta.changes) return c.json(fail('busy', '节点正在下发或删除，稍后再改'), 409)
   const updated = (await getNode(c.env, n.id))!
@@ -903,12 +905,15 @@ app.delete('/api/nodes/:id', async (c) => {
 // The client link (or Surge line for Snell) the agent exported, named as the
 // subscriptions name the node.
 app.get('/api/nodes/:id/link', async (c) => {
-  const n = await getNode(c.env, c.req.param('id'))
+  const n = await c.env.DB.prepare(
+    `SELECT n.name, n.display_name, n.core_protocol, n.owned, n.link_enc, n.applied_address,
+            s.name AS server, s.country
+       FROM nodes n JOIN servers s ON s.id = n.server_id WHERE n.id = ?`)
+    .bind(idOf(c.req.param('id'))).first<Pick<NodeRow, 'name' | 'display_name' | 'owned' | 'core_protocol' | 'link_enc' | 'applied_address'> & { server: string; country: string | null }>()
   if (!n) return c.json(fail('not_found', 'no such node'), 404)
   if (!n.link_enc || !n.owned) return c.json(fail('no_link', 'the node has no link yet'), 409)
-  const server = await getServer(c.env, n.server_id)
-  const link = await decrypt(c.env.TOKEN_KEY, n.link_enc)
-  const name = displayName({ server: server?.name ?? '', name: n.name, country: server?.country, display_name: n.display_name, link, outbound: null })
+  const link = linkAtAddress(await decrypt(c.env.TOKEN_KEY, n.link_enc), n.applied_address)
+  const name = displayName({ ...n, link, outbound: null })
   return c.json({ format: linkFormat(n), content: renamed(link, name) })
 })
 
@@ -1096,18 +1101,16 @@ app.get('/sub/:token', async (c) => {
   }
   const labels = JSON.parse(s.labels) as string[]
   const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.name, n.display_name, n.labels, n.link_enc, n.outbound_enc, n.clash_enc, n.traffic_used, n.traffic_limit_gb,
+    `SELECT n.id, n.name, n.display_name, n.labels, n.applied_address, n.link_enc, n.outbound_enc, n.clash_enc, n.traffic_used, n.traffic_limit_gb,
             s.name AS server, s.country
        FROM nodes n JOIN servers s ON s.id = n.server_id
       WHERE n.status = 'applied' AND n.traffic_paused = 0 ORDER BY s.id, n.id`)
-    .all<{ id: number; name: string; display_name: string; labels: string; link_enc: string | null; outbound_enc: string | null; clash_enc: string | null;
+    .all<ExportRow & { id: number; name: string; display_name: string; labels: string;
            traffic_used: number; traffic_limit_gb: number; server: string; country: string | null }>()
   const chosen = results.filter((n) => !labels.length || (JSON.parse(n.labels) as string[]).some((l) => labels.includes(l)))
   const own: SubNode[] = await Promise.all(chosen.map(async (n) => ({
     server: n.server, name: n.name, country: n.country, display_name: n.display_name,
-    link: n.link_enc ? await decrypt(c.env.TOKEN_KEY, n.link_enc) : null,
-    outbound: n.outbound_enc ? JSON.parse(await decrypt(c.env.TOKEN_KEY, n.outbound_enc)) : null,
-    clash: n.clash_enc ? JSON.parse(await decrypt(c.env.TOKEN_KEY, n.clash_enc)) : null,
+    ...await clientExports(c.env.TOKEN_KEY, n),
   })))
   const nodes: SubNode[] = own
   const url = new URL(c.req.url)
@@ -1549,8 +1552,8 @@ async function applyResult(env: Env, server: ServerRow, t: TaskRow, r: AgentResu
       // newly the panel's: its metering and limit now (never before: it might
       // have been someone else's), in the same transaction as the ownership
       const stmts = [db.prepare(`UPDATE nodes SET status = ?, last_error = ?, owned = CASE WHEN ? THEN 1 ELSE owned END,
-          link_enc = COALESCE(?, link_enc), outbound_enc = COALESCE(?, outbound_enc), clash_enc = COALESCE(?, clash_enc) WHERE id = ?`)
-        .bind(r.ok ? 'applied' : 'failed', conflict ? `${CONFLICT}${error}`.slice(0, 500) : error, made ? 1 : 0, link, outbound, clash, t.node_id)]
+          applied_address = CASE WHEN ? THEN address ELSE applied_address END, link_enc = COALESCE(?, link_enc), outbound_enc = COALESCE(?, outbound_enc), clash_enc = COALESCE(?, clash_enc) WHERE id = ?`)
+        .bind(r.ok ? 'applied' : 'failed', conflict ? `${CONFLICT}${error}`.slice(0, 500) : error, made ? 1 : 0, r.ok ? 1 : 0, link, outbound, clash, t.node_id)]
       if (made && !before.owned) stmts.push(await taskStmt(env, before.server_id, before.id, trafficTask(before)))
       await db.batch(stmts)
       // a new node: the users who may reach it get it on its server (once per sync, after all results)
@@ -1571,7 +1574,7 @@ async function applyResult(env: Env, server: ServerRow, t: TaskRow, r: AgentResu
       }
       // a sing-box outbound or mihomo proxy the node no longer has goes (turning
       // VLESS Encryption on takes it out of sing-box): kept, it would be a dead node
-      await db.prepare(`UPDATE nodes SET status = 'applied', last_error = NULL, link_enc = COALESCE(?, link_enc), outbound_enc = ?, clash_enc = ? WHERE id = ?`)
+      await db.prepare(`UPDATE nodes SET status = 'applied', last_error = NULL, applied_address = address, link_enc = COALESCE(?, link_enc), outbound_enc = ?, clash_enc = ? WHERE id = ?`)
         .bind(link, outbound, clash, t.node_id).run()
       return
     case 'node.delete': case 'standalone.remove':
@@ -1672,6 +1675,33 @@ async function housekeeping(env: Env, scheduled = false) {
   ])
 }
 
+function canonicalAddress(address: string): string {
+  return typeof address === 'string' && ipv6(address.toLowerCase()) ? new URL(`http://[${address}]`).hostname.slice(1, -1) : address
+}
+
+// Pre-0023 servers only have last_ip, including after a SQL restore. Seed
+// their address history in the first heartbeat batch. Until then the original
+// exports work as-is. A failed or pending edit kept the requested address in
+// the node, so only its saved link knows which address was working.
+async function initialAddresses(env: Env, server: ServerRow) {
+  if (server.last_ipv4 || server.last_ipv6) return []
+  const old = server.last_ip?.toLowerCase()
+  const stmts: D1PreparedStatement[] = []
+  if (old) stmts.push(env.DB.prepare(`UPDATE servers SET last_ipv4 = ?, last_ipv6 = ?
+    WHERE id = ? AND last_ipv4 IS NULL AND last_ipv6 IS NULL`)
+    .bind(ipv4(old) ? old : null, ipv6(old) ? canonicalAddress(old) : null, server.id))
+  const { results } = await env.DB.prepare(`SELECT id, address, CASE WHEN last_error IS NOT NULL OR status = 'queued' THEN link_enc END AS link_enc
+    FROM nodes WHERE server_id = ? AND applied_address IS NULL AND (owned = 1 OR address LIKE '%:%')`)
+    .bind(server.id).all<Pick<NodeRow, 'id' | 'address' | 'link_enc'>>()
+  for (const n of results) {
+    const address = canonicalAddress(n.address)
+    const working = n.link_enc ? linkAddress(await decrypt(env.TOKEN_KEY, n.link_enc).catch(() => '')) : address
+    stmts.push(env.DB.prepare(`UPDATE nodes SET address = CASE WHEN address = ? THEN ? ELSE address END, applied_address = ?
+      WHERE id = ? AND applied_address IS NULL`).bind(n.address, address, working && canonicalAddress(working), n.id))
+  }
+  return stmts
+}
+
 // Sync: the agent reports the results of its tasks (and its traffic
 // counters) and takes new ones.
 app.post('/api/agent/sync', async (c) => {
@@ -1684,7 +1714,18 @@ app.post('/api/agent/sync', async (c) => {
     users?: unknown; online?: unknown; events?: unknown; users_rev?: unknown }
   const body = await c.req.json<SyncBody>().catch((): SyncBody => ({}))
   const roomkeyBefore = server.stack_version
-  const ip = c.req.header('CF-Connecting-IP') ?? null
+  const source = c.req.header('CF-Connecting-IP')?.toLowerCase() ?? ''
+  const ip = ipv4(source) || ipv6(source) ? canonicalAddress(source) : null
+  // Move only direct endpoints matching this server's previous address in
+  // the same family. Read it inside the heartbeat transaction so concurrent
+  // syncs see the latest address, even if both authenticated against an old one.
+  const family = source.includes(':') ? 'last_ipv6' : 'last_ipv4'
+  const moved = await initialAddresses(c.env, server)
+  if (ip) moved.push(c.env.DB.prepare(
+    `UPDATE nodes SET address = CASE WHEN address = previous THEN ? ELSE address END,
+                      applied_address = CASE WHEN applied_address = previous THEN ? ELSE applied_address END
+       FROM (SELECT ${family} AS previous FROM servers WHERE id = ? AND ${family} != ?)
+      WHERE server_id = ? AND previous IN (address, applied_address)`).bind(ip, ip, server.id, ip, server.id))
   // where the server is: Cloudflare knows the network the agent connects from
   const cf = (c.req.raw as { cf?: { asn?: unknown; country?: unknown } }).cf
   const asn = typeof cf?.asn === 'number' && cf.asn > 0 ? cf.asn : null
@@ -1693,17 +1734,19 @@ app.post('/api/agent/sync', async (c) => {
   // the syncs of this minute counted in the same write (no extra round trip);
   // an update these versions finish ends with them, or a sync that stops
   // after this would leave it open with nothing more to tell it by
-  const [counted] = await c.env.DB.batch<{ sync_count: number }>([c.env.DB.prepare(`UPDATE servers SET last_seen = datetime('now'), hostname = COALESCE(?, hostname),
+  const heartbeat = c.env.DB.prepare(`UPDATE servers SET last_seen = datetime('now'), hostname = COALESCE(?, hostname),
       agent_version = COALESCE(?, agent_version), stack_version = COALESCE(?, stack_version), last_ip = COALESCE(?, last_ip),
+      ${family} = COALESCE(?, ${family}),
       asn = COALESCE(?, asn), country = COALESCE(?, country),
       sync_count = CASE WHEN sync_window IS NULL OR sync_window < datetime('now', '-60 seconds') THEN 1 ELSE sync_count + 1 END,
       sync_window = CASE WHEN sync_window IS NULL OR sync_window < datetime('now', '-60 seconds') THEN datetime('now') ELSE sync_window END
       WHERE id = ? RETURNING sync_count`)
     .bind(str(body.hostname, 64), str(body.agent_version, 16), str(body.stack_version, 40),
-      ip && /^[0-9a-fA-F:.]{2,45}$/.test(ip) ? ip : null, asn, country, server.id),
+      ip, ip, asn, country, server.id)
+  const batch = await c.env.DB.batch<{ sync_count: number }>([...moved, heartbeat,
     ...finishUpdateStmts(c.env, server.id, { agent: server.agent_version, stack: server.stack_version },
       { agent: str(body.agent_version, 16), stack: str(body.stack_version, 40) }, AGENT_VERSION)])
-  const seen = counted.results[0]
+  const seen = batch[moved.length].results[0]
   // roomkey-agent keeps its results when told this, and comes back later
   if ((seen?.sync_count ?? 0) > SYNCS_PER_MINUTE) return c.json(fail('too_many', 'too many syncs; slow down'), 429)
 
@@ -1859,7 +1902,7 @@ const deps: Deps = {
     if (!n || !n.owned) return
     await env.DB.batch([
       await taskStmt(env, n.server_id, n.id, trafficTask(n)),
-      await taskStmt(env, n.server_id, n.id, { kind: 'node.export', core: n.engine, protocol: n.core_protocol, tag: n.name, server: n.address, format: linkFormat(n) }),
+      await taskStmt(env, n.server_id, n.id, { kind: 'node.export', core: n.engine, protocol: n.core_protocol, tag: n.name, server: n.applied_address ?? n.address, format: linkFormat(n) }),
     ])
   },
 }

@@ -260,7 +260,7 @@ export const EN: Record<string, string> = {
   "TLS / 安全": "TLS / security",
   "出口分流": "Exit",
   "域名跟随 IP（推荐）": "Domain that follows the IP (recommended)",
-  "服务器 IP": "Server IP",
+  "服务器 IP（自动更新）": "Server IP (updates automatically)",
   "主机名": "Host name",
   "已解析到这台服务器": "Points at this server",
   "节点地址": "Node address",
