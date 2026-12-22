@@ -24,7 +24,7 @@
 import type { Context, Hono } from 'hono'
 import type { Env } from './index'
 import { decrypt, encrypt } from './crypto'
-import { buildSubscription, pickFormat, type SubNode } from './subscription'
+import { buildSubscription, clientExports, pickFormat, type ExportRow, type SubNode } from './subscription'
 import { chosenTemplate, cleanRuleSetId, cleanTemplateChoices, rulesOf } from './routing'
 import { formatPath } from './templates'
 import {
@@ -687,11 +687,11 @@ export async function userSubscription(c: C, deps: Deps, token: string): Promise
   const access = (await loadAccess(env, u.id)).get(u.id) ?? []
   const perServer = await loadUserServers(env)
   const { results: rows } = await env.DB.prepare(
-    `SELECT n.id, n.server_id, n.name, n.display_name, n.labels, n.core_protocol, n.engine, n.status, n.link_enc, n.outbound_enc, n.clash_enc,
+    `SELECT n.id, n.server_id, n.name, n.display_name, n.labels, n.core_protocol, n.engine, n.status, n.applied_address, n.link_enc, n.outbound_enc, n.clash_enc,
             s.name AS server, s.country, s.agent_version, s.metered_cores
        FROM nodes n JOIN servers s ON s.id = n.server_id
       WHERE n.status = 'applied' AND n.traffic_paused = 0 AND n.engine != 'standalone' ORDER BY s.id, n.id`)
-    .all<NodeLite & { display_name: string; link_enc: string | null; outbound_enc: string | null; clash_enc: string | null; server: string; country: string | null; agent_version: string | null }>()
+    .all<NodeLite & ExportRow & { display_name: string; server: string; country: string | null; agent_version: string | null }>()
   // A node only once its server took this user's current credentials for that
   // very node, from a roomkey-agent that can (not one downgraded since), and the
   // server's local page has not paused the user there.
@@ -710,12 +710,13 @@ export async function userSubscription(c: C, deps: Deps, token: string): Promise
     nodes.push(PLACEHOLDER(`⛔ ${STATE_LABELS[state]}：${state === 'devices' ? '约 15 分钟后自动恢复' : state === 'over_quota' ? '重置后自动恢复' : '请联系管理员'}`))
   } else {
     for (const n of mine) {
-      const link = n.link_enc ? linkFor(await decrypt(env.TOKEN_KEY, n.link_enc), cred) : null
+      const exported = await clientExports(env.TOKEN_KEY, n)
+      const link = exported.link ? linkFor(exported.link, cred) : null
       if (!link) continue
       const own: SubNode = {
         server: n.server, name: n.name, country: n.country, display_name: n.display_name, link,
-        outbound: proxyFor(n.outbound_enc ? JSON.parse(await decrypt(env.TOKEN_KEY, n.outbound_enc)) : null, cred),
-        clash: proxyFor(n.clash_enc ? JSON.parse(await decrypt(env.TOKEN_KEY, n.clash_enc)) : null, cred),
+        outbound: proxyFor(exported.outbound, cred),
+        clash: proxyFor(exported.clash, cred),
       }
       nodes.push(own)
     }

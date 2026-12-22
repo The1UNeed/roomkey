@@ -52,11 +52,11 @@ const LABEL = '[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?'
 const DOMAIN_RE = new RegExp(`^(?=.{1,253}$)(?:${LABEL}\\.)*${LABEL}$`)
 const KEYWORD_RE = /^[a-z0-9_.-]{1,64}$/
 
-function ipv4(s: string): boolean {
+export function ipv4(s: string): boolean {
   const parts = s.split('.')
   return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255 && (p === '0' || !p.startsWith('0')))
 }
-function ipv6(s: string): boolean {
+export function ipv6(s: string): boolean {
   if (!/^[0-9a-f:]+$/.test(s) || !s.includes(':')) return false
   const halves = s.split('::')
   if (halves.length > 2) return false
