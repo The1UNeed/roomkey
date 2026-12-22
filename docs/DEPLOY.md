@@ -61,7 +61,9 @@ Then, in the Cloudflare dashboard:
 
 **Changing server IPs.** On each authenticated sync (every 30 seconds when idle by default), the Worker reads the agent's source IP from Cloudflare. If a node uses that server's previous IP directly, the panel updates its address and links. IPv4 and IPv6 are tracked separately. Devices get the new IP on their next subscription refresh. A link copied on its own needs to be copied again. This works without a DNS token.
 
-The panel leaves other IPs and host names as entered. If the agent connects through a gateway with a different outbound IP, use the address clients can reach. To keep a host name pointing at a changing IPv4 address, enable the DNS option below.
+Updating to the version after 0.14.6 moves every node that has an IPv4 address to its server's current IPv4, once. This repairs nodes left behind by earlier IP changes. Host names, IPv6 addresses and servers that connect through Cloudflare WARP are not touched. If a node is meant to use another IPv4 address, enter it again after the update.
+
+Otherwise the panel leaves other IPs and host names as entered. If the agent connects through a gateway with a different outbound IP, use the address clients can reach. To keep a host name pointing at a changing IPv4 address, enable the DNS option below.
 
 `CF_DNS_TOKEN`: create a Cloudflare API token with **Zone · DNS · Edit**, limited to the `example.com` zone, and set `CF_ZONE_ID` to that zone's ID (Overview page, right column). Without `CF_ZONE_ID` the token also needs **Zone · Zone · Read** so the panel can find the zone. The panel then keeps each server's host name (服务器 → ⋯ → 域名跟随 IP) pointing at the server's current IPv4 address, unproxied with TTL 60; after a failed update it waits 10 minutes before trying again.
 

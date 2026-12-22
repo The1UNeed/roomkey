@@ -25,6 +25,7 @@ import m0019 from '../../migrations/0019_update_tried.sql'
 import m0021 from '../../migrations/0021_metered_cores.sql'
 import m0022 from '../../migrations/0022_rule_sets.sql'
 import m0023 from '../../migrations/0023_server_ips.sql'
+import m0024 from '../../migrations/0024_follow_server_ip.sql'
 
 const MIGRATIONS: [name: string, sql: string][] = [
   ['0001_init.sql', m0001],
@@ -49,6 +50,7 @@ const MIGRATIONS: [name: string, sql: string][] = [
   ['0021_metered_cores.sql', m0021],
   ['0022_rule_sets.sql', m0022],
   ['0023_server_ips.sql', m0023],
+  ['0024_follow_server_ip.sql', m0024],
 ]
 
 /** The database is another panel's: roomkey refuses to run on it (see migrate). */

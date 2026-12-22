@@ -304,6 +304,7 @@ export const EN: Record<string, string> = {
   "只存在面板里，改它不会重新下发节点": "Kept in the panel only; changing it does not resend the node",
   "客户端里看到的名字，可用中文和 emoji，例如「🇭🇰 香港 01」；不填就是 {name}。": "The name clients show; any text or emoji, such as “🇭🇰 Hong Kong 01”. Empty: {name}.",
   "客户端连接的域名或 IP": "The domain or IP clients connect to",
+  "服务器当前的 IP 是 {ip}。填别的 IP 会保持原样，不会跟着服务器更新。": "The server’s IP is {ip}. A different IP stays as entered and won’t follow the server.",
   "请输入节点域名或者 IP": "Domain or IP",
   "挂到 443 端口复用": "Share port 443",
   "节点监听本机回环地址，Nginx 按 TLS 握手里的域名把公网 443 转给它，可以和其他节点、伪装网站共用一个 443。服务器上没有 Nginx 会自动装上。建好之后不能再改：改用直连端口要删掉重建。": "The node listens on loopback and Nginx hands it port 443 by the name in the TLS handshake, so it shares 443 with other nodes and the camouflage site. Nginx is installed if missing. This cannot change later: to use a port of its own, delete and recreate the node.",
