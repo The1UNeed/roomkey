@@ -10,6 +10,7 @@
 // •••••• and stays unless replaced.
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { PROTOCOLS, ENGINE_LABELS, EXIT_FIELDS, OWN_SITE_VARIANTS as OWN_SITE, REALITY_TARGETS, activeFields, flagOf, isSiteDomain, validateNode, variantCanMount443, type Engine, type Field } from '@shared/protocols'
+import { ipv4 } from '@shared/rules'
 import { api, ApiError, errorText, type PanelNode, type Server } from '../api'
 import { isRunning, runAction, underWay } from '../tasks'
 import { toast } from '../ui'
@@ -125,6 +126,11 @@ const addressOptions = computed<ComboOption[]>(() => {
   if (s.last_ip) out.push({ value: s.last_ip, note: t('服务器 IP（自动更新）') })
   if (looksLikeDomain(s.hostname) && s.hostname !== s.dns_name) out.push({ value: s.hostname!, note: t('主机名') })
   return out
+})
+// another IP than the server's is kept as entered, so say that it will not follow
+const otherIp = computed(() => {
+  const ip = server.value?.last_ipv4 ?? server.value?.last_ip, address = form.address.trim()
+  return ip && ipv4(ip) && ipv4(address) && address !== ip ? ip : ''
 })
 const ownSiteOptions = computed<ComboOption[]>(() => {
   const s = server.value
@@ -450,6 +456,7 @@ const asCards = (f: Field) => f.type === 'select' && !!f.options?.length && f.op
             <div class="field">
               <label>{{ t('节点地址') }} <span class="tip" tabindex="0" role="img" :aria-label="t('客户端连接的域名或 IP')">ⓘ</span></label>
               <ComboBox v-model="form.address" :options="addressOptions" :placeholder="t('请输入节点域名或者 IP')" test="address" />
+              <div v-if="otherIp" class="help" data-test="other-ip">{{ t('服务器当前的 IP 是 {ip}。填别的 IP 会保持原样，不会跟着服务器更新。', { ip: otherIp }) }}</div>
             </div>
 
             <div v-if="canMount" class="field">
